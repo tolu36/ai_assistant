@@ -64,7 +64,28 @@ def _connect(db_path: str | None = None) -> sqlite3.Connection:
         )
         """
     )
+    connection.execute(
+        "CREATE TABLE IF NOT EXISTS delivery_receipts "
+        "(day TEXT, recipient TEXT, PRIMARY KEY (day, recipient))"
+    )
     return connection
+
+
+def has_delivery_receipt(day: str, recipient: str) -> bool:
+    if dynamodb_store.is_dynamodb_enabled():
+        return dynamodb_store.has_delivery_receipt(day, recipient)
+    with _connect() as connection:
+        return connection.execute(
+            "SELECT 1 FROM delivery_receipts WHERE day = ? AND recipient = ?", (day, recipient)
+        ).fetchone() is not None
+
+
+def record_delivery(day: str, recipient: str) -> None:
+    if dynamodb_store.is_dynamodb_enabled():
+        dynamodb_store.record_delivery(day, recipient)
+        return
+    with _connect() as connection:
+        connection.execute("INSERT OR IGNORE INTO delivery_receipts VALUES (?, ?)", (day, recipient))
 
 
 def _configured_public_key() -> str:
@@ -246,6 +267,8 @@ def send_notification_to_all(
     body: str,
     url: str = "/",
     tag: str = "personal-ai-assistant",
+    *,
+    delivery_day: str = "",
 ) -> Dict[str, Any]:
     status = notification_status(include_count=False)
     if not status["enabled"]:
@@ -266,14 +289,21 @@ def send_notification_to_all(
     }
     subscriptions = list_push_subscriptions()
     sent = 0
+    already_sent = 0
     failed = 0
     stale_deleted = 0
     errors = []
 
     for stored in subscriptions:
         subscription = stored.get("subscription") or {}
+        recipient = stored["endpoint_hash"]
+        if delivery_day and has_delivery_receipt(delivery_day, recipient):
+            already_sent += 1
+            continue
         result = _send_web_push(subscription, payload)
         if result.get("status") == "sent":
+            if delivery_day:
+                record_delivery(delivery_day, recipient)
             sent += 1
             continue
 
@@ -290,8 +320,19 @@ def send_notification_to_all(
             }
         )
 
+    if not delivery_day:
+        outcome = "sent" if sent else "failed"
+    elif failed:
+        outcome = "partial" if sent or already_sent else "failed"
+    elif sent:
+        outcome = "sent"
+    elif already_sent:
+        outcome = "already_sent"
+    else:
+        outcome = "skipped"
     return {
-        "status": "sent" if sent else "failed",
+        "status": outcome,
+        "already_sent": already_sent,
         "subscription_count": len(subscriptions),
         "sent": sent,
         "failed": failed,
@@ -309,4 +350,5 @@ def notify_morning_brief_ready(brief: Dict[str, Any], history_id: int | str) -> 
         body=f"Your morning brief{suffix} is ready to read and play.",
         url=f"/?brief_id={encoded_id}",
         tag=f"morning-brief-{brief_date or history_id}",
+        delivery_day=brief_date,
     )

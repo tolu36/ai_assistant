@@ -395,7 +395,7 @@ def load_brief_audio_manifest(brief_id: int | str) -> Dict[str, Any] | None:
                 error_code = response.get("Error", {}).get("Code", "")
             if error_code in ("NoSuchKey", "404", "NotFound"):
                 return None
-            LOGGER.warning("Could not load brief audio manifest from object storage: %s", exc)
+            LOGGER.warning("Could not load brief audio manifest (%s)", type(exc).__name__)
             return None
 
     path = _manifest_path(brief_id)
@@ -442,13 +442,14 @@ def generate_brief_audio(
     brief_id: int | str,
     overwrite: bool = False,
 ) -> Dict[str, Any]:
+    if not overwrite:
+        existing = load_brief_audio_manifest(brief_id)
+        if existing:
+            return existing
+
     status = tts_status()
     if not status["enabled"]:
         raise BriefAudioError("Mistral API key is not configured.")
-
-    existing = load_brief_audio_manifest(brief_id)
-    if existing and not overwrite:
-        return existing
 
     brief_dir = _brief_dir(brief_id)
     if not _use_object_storage():
@@ -532,18 +533,19 @@ def ensure_brief_audio(
     brief_id: int | str,
     overwrite: bool = False,
 ) -> Dict[str, Any]:
-    if not prebuild_audio_enabled():
-        return {"available": False, "status": "disabled"}
-    if not tts_status()["enabled"]:
-        return {"available": False, "status": "not_configured"}
-
-    cleanup_expired_brief_audio()
-
     try:
+        if not prebuild_audio_enabled() or not tts_status()["enabled"]:
+            cached = brief_audio_status(brief_id)
+            if cached["available"]:
+                return cached
+            status = "not_configured" if prebuild_audio_enabled() else "disabled"
+            return {"available": False, "status": status}
+
+        cleanup_expired_brief_audio()
         manifest = generate_brief_audio(brief, brief_id, overwrite=overwrite)
     except Exception as exc:
-        LOGGER.warning("Could not prebuild morning brief audio: %s", exc)
-        return {"available": False, "status": "error", "error": str(exc)}
+        LOGGER.warning("Could not prebuild morning brief audio (%s)", type(exc).__name__)
+        return {"available": False, "status": "error"}
 
     return {"available": True, "status": "ready", "manifest": manifest}
 

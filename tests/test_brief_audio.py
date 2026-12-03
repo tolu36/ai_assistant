@@ -194,3 +194,21 @@ def test_object_endpoint_url_ignores_bucket_path(monkeypatch):
         brief_audio._object_endpoint_url()
         == "https://example-account.r2.cloudflarestorage.com"
     )
+
+
+def test_existing_manifest_is_available_without_credentials(monkeypatch, tmp_path):
+    from app.services import tts
+
+    monkeypatch.delenv("MISTRAL_API_KEY", raising=False)
+    monkeypatch.setattr(tts, "MISTRAL_API_KEY", "")
+    monkeypatch.setenv("BRIEF_AUDIO_OBJECT_BUCKET", "")
+    monkeypatch.setenv("BRIEF_AUDIO_DIR", str(tmp_path))
+    monkeypatch.setenv("MORNING_BRIEF_PREGENERATE_AUDIO", "true")
+    directory = tmp_path / "prepared"
+    directory.mkdir()
+    manifest = {"tracks": {"news": {"chunks": [{"index": 1, "filename": "news.mp3"}]}}}
+    (directory / "manifest.json").write_text(json.dumps(manifest))
+    (directory / "news.mp3").write_bytes(b"cached")
+    assert brief_audio.ensure_brief_audio({}, "prepared")["available"]
+    assert brief_audio.generate_brief_audio({}, "prepared") == manifest
+    assert brief_audio.get_brief_audio_chunk("prepared", "news", 1)["path"].read_bytes() == b"cached"
