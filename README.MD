@@ -379,17 +379,10 @@ email use. See the [AWS operations guide](docs/aws-always-free-serverless.md)
 and [release preflight and rollback](docs/mistral-exit-release-preflight.md)
 for the approval gates.
 
-After code changes, rebuild and redeploy from WSL in the repository root:
-
-```bash
-sam build --template-file deploy/aws/template.yaml
-python3 scripts/deploy_aws_app.py
-```
-
-The deploy helper reads non-secret deployment settings from `.env`, including
-the R2 bucket, Web Push subject, schedule expressions, finance/sports
-preferences, and provider flags. Update `.env` and rerun the helper when those
-hosted settings change.
+For this release, use the guarded [change-set workflow](docs/mistral-exit-release-preflight.md#3-review-and-apply-a-change-set).
+After separate authorization, bind the change set to the exact tested ZIP and
+preserve the existing nonsecret stack settings. The legacy automatic deploy
+helper is outside this release procedure.
 
 Secrets are not passed in deploy commands. Hosted secrets live in SSM Parameter
 Store under the configured `SSM_PARAMETER_PREFIX`.

@@ -154,27 +154,29 @@ Record the plan for **each** provider, actual quota and reset times, consumed bu
 
 ### 3. Review and apply a change set
 
-The following commands are for an authorized operator and were not run in this preflight. Use private shell variables for `AWS_PROFILE`, `AWS_REGION`, `STACK`, `APPROVED_ARTIFACT_BUCKET` and the reviewed `BUILT_TEMPLATE`. Fill `STACK_OVERRIDES` as a Bash array from saved nonsecret parameter values, with each `Key=Value` as one array element and with the four values for this stage checked explicitly. For the deterministic stage use `ModelProvider=fallback`, `ModelFallbackProvider=fallback`, `HostedTaskText=false`, and `NewsSummaryProvider=off`. Verify the built template's server audio settings from the preceding table. Use a new reviewed change set for each activation.
+These steps require separate hosted authorization. Use the retained, tested ZIP
+and its recorded SHA-256. Privately stage those exact bytes in the approved
+artifact store and verify the bytes of the specific object version. Prepare a
+packaged SAM template whose Lambda `CodeUri` identifies that object by bucket,
+key and version. Record the template checksum and object reference privately.
+A new build-directory packaging step would require requalifying the resulting
+ZIP before proceeding. The legacy automatic deploy helper is outside this
+procedure.
 
-```bash
-aws sts get-caller-identity --profile "$AWS_PROFILE" --region "$AWS_REGION"
-aws cloudformation describe-stacks --stack-name "$STACK" --profile "$AWS_PROFILE" --region "$AWS_REGION"
-sam deploy --template-file "$BUILT_TEMPLATE" --stack-name "$STACK" \
-  --profile "$AWS_PROFILE" --region "$AWS_REGION" --s3-bucket "$APPROVED_ARTIFACT_BUCKET" \
-  --capabilities CAPABILITY_IAM CAPABILITY_AUTO_EXPAND --no-execute-changeset \
-  --parameter-overrides "${STACK_OVERRIDES[@]}"
-aws cloudformation describe-change-set --stack-name "$STACK" --change-set-name "$CHANGE_SET" \
-  --profile "$AWS_PROFILE" --region "$AWS_REGION"
-```
+Create a review-only change set against the existing stack with that packaged
+template and the reviewed parameter manifest. Preserve resource identifiers
+and nonsecret settings. For deterministic operation use
+`ModelProvider=fallback`, `ModelFallbackProvider=fallback`,
+`HostedTaskText=false`, `NewsSummaryProvider=off`, and disabled server audio.
+Verify the versioned code object, secret references and every affected
+resource in the change set. Stop on unexpected additions, removals,
+replacements or changes to identity, authentication or schedules.
 
-Save the exact change-set identifier from SAM as `CHANGE_SET`. Review secret references, parameters, and every affected resource. Stop on unexpected additions, removals, replacements, schedule changes, auth changes, or identity changes. After explicit approval to execute that change set:
-
-```bash
-aws cloudformation execute-change-set --stack-name "$STACK" --change-set-name "$CHANGE_SET" \
-  --profile "$AWS_PROFILE" --region "$AWS_REGION"
-aws cloudformation wait stack-update-complete --stack-name "$STACK" \
-  --profile "$AWS_PROFILE" --region "$AWS_REGION"
-```
+After separate approval to execute that exact change set, verify the deployed
+Lambda `CodeSha256` against the base64 encoding of the tested ZIP's SHA-256
+digest. A checksum mismatch stops acceptance and triggers the approved
+containment or rollback procedure. Save the verification in the private
+release record.
 
 ### 4. Acceptance after the deterministic deployment
 
