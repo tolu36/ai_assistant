@@ -2,6 +2,7 @@ import asyncio
 from datetime import date
 import json
 import logging
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -159,32 +160,166 @@ def test_deadline_cancels_inflight_call_and_skips_secondary(transport, monkeypat
         assert run.attempts == 1
 
 
-def test_brief_uses_one_budget_and_renders_only_selected_sources(transport, monkeypatch):
-    def respond(request):
-        if request.url.host == "api.cloudflare.com":
-            return httpx.Response(402)
-        prompt = json.loads(request.content)["messages"][0]["content"]
-        assert "PRIVATE-PREF" not in prompt
-        if "daily note" in prompt:
-            return completion(json.dumps({"quote": "Keep learning every day.", "reflection": "What went well today?"}))
-        return completion('{"indices":[0]}')
-    calls = transport(respond)
+@pytest.fixture
+def brief_feeds(monkeypatch):
     for name in ("DAILY_NOTE_PROVIDER", "NEWS_SUMMARY_PROVIDER", "FINANCE_INTELLIGENCE_PROVIDER"):
         monkeypatch.setenv(name, "llm")
-    monkeypatch.setattr(brief, "fetch_rss_headlines", lambda feeds: [{"title": "Fixture", "summary": "RSS."}])
-    monkeypatch.setattr(brief, "fetch_article_text", lambda link: "The library opens Monday. The park opens Tuesday.")
+    public_feed = "https://example.invalid/market-rss"
+    ticker_feed = "https://finance.yahoo.com/rss/headline?s=PRIVATE-PREF"
+    monkeypatch.setenv("FINANCE_RSS_FEEDS", f"{public_feed},{ticker_feed}")
+    monkeypatch.setenv("FINANCE_TICKER_FEED_LIMIT", "1")
     monkeypatch.setattr(brief, "load_preferences", lambda: {"sports_teams": [], "sports_interests": [],
-                        "finance_watchlist": ["PRIVATE-PREF"], "finance_topics": ["PRIVATE-PREF"]})
-    monkeypatch.setattr(brief, "fetch_rss_items", lambda *a, **kw: [{"title": "Rates held steady.",
-                        "source": "Fixture", "summary": "No change.", "link": "https://example.invalid"}])
+                        "finance_watchlist": ["PRIVATE-PREF"], "finance_topics": ["Private theme"]})
+    monkeypatch.setattr(brief, "build_sports_section", lambda: [])
+    monkeypatch.setattr(brief, "NEWS_SUMMARY_MAX_ARTICLES", 6)
+    monkeypatch.setattr(brief, "fetch_rss_headlines", lambda feeds: [
+        {"title": f"Story {i}", "summary": f"RSS {i}.", "link": str(i)} for i in range(6)
+    ])
+
+    def fetch_feed(url, limit):
+        if url == public_feed:
+            return [{"title": "Rates held steady.", "summary": "The generic RSS description.",
+                     "link": "https://example.invalid/rates"}], ""
+        assert url == ticker_feed
+        return [{"title": "A new acquisition was announced.", "summary": "PRIVATE-PREF in the release.",
+                 "link": "https://example.invalid/acquisition"}], ""
+
+    monkeypatch.setattr(brief, "_fetch_single_rss_feed", fetch_feed)
+    articles = []
+
+    def fetch_article(link):
+        articles.append(link)
+        return "The library opens Monday. The park opens Tuesday."
+
+    monkeypatch.setattr(brief, "fetch_article_text", fetch_article)
+    return articles
+
+
+def prompt_for(request):
+    return json.loads(request.content)["messages"][0]["content"]
+
+
+def valid_brief_completion(request):
+    if "daily note" in prompt_for(request):
+        return completion('{"quote":"Keep learning every day.","reflection":"What went well today?"}')
+    return completion('{"indices":[0]}')
+
+
+@pytest.mark.parametrize("fail_finance_primary", [False, True])
+def test_six_headline_brief_shares_budget_and_keeps_finance_private(
+    transport, brief_feeds, fail_finance_primary
+):
+    def respond(request):
+        if (fail_finance_primary and request.url.host == "api.cloudflare.com"
+                and "Rates held steady." in prompt_for(request)):
+            return httpx.Response(402)
+        return valid_brief_completion(request)
+
+    calls = transport(respond)
     result = brief.generate_morning_brief(date(2026, 1, 1))
-    assert result["text_usage"] == {"requests": 4, "reported_tokens": 36}
-    assert result["daily_quote"][0]["generated_by"] == "groq"
-    assert result["news"][0]["summary"] == "The library opens Monday."
-    assert result["news"][0]["summary_provider"] == "groq"
+    enriched = 3 if fail_finance_primary else 4
+    provider = "groq" if fail_finance_primary else "cloudflare"
+    assert list(result)[:5] == ["date", "daily_quote", "news", "sports", "finance"]
+    assert result["text_usage"] == {"requests": 6, "reported_tokens": 12 * (enriched + 2)}
+    assert result["daily_quote"][0]["generated_by"] == "cloudflare"
+    assert [item["summary"] for item in result["news"]] == [
+        "The library opens Monday." if i < enriched else f"RSS {i}." for i in range(6)
+    ]
+    assert [item["summary_provider"] for item in result["news"]] == (
+        [provider] * enriched + ["rss"] * (6 - enriched)
+    )
     assert result["finance"][0]["summary"] == "Rates held steady."
+    assert result["finance"][0]["generated_by"] == provider
+    assert any(item.get("matched_ticker") == "PRIVATE-PREF"
+               and item["title"] == "A new acquisition was announced." for item in result["finance"])
+    assert brief_feeds == [str(i) for i in range(enriched)]
+    finance_calls = [req for req in calls if "Rates held steady." in prompt_for(req)]
+    assert [req.url.host for req in finance_calls] == (
+        ["api.cloudflare.com", "api.groq.com"] if fail_finance_primary else ["api.cloudflare.com"]
+    )
+    for request in calls:
+        for private in ("PRIVATE-PREF", "Private theme", "A new acquisition",
+                        "The generic RSS description", "example.invalid"):
+            assert private not in prompt_for(request)
+
+
+def test_finance_without_public_headlines_uses_local_fallback(transport, brief_feeds, monkeypatch):
+    calls = transport(lambda request: pytest.fail("No public source excerpts"))
+    monkeypatch.setenv("FINANCE_RSS_FEEDS", "https://finance.yahoo.com/rss/headline?s=PRIVATE-PREF")
+    cards = brief.build_finance_section()
+    assert cards[0]["generated_by"] == "fallback"
+    assert any(item.get("matched_ticker") == "PRIVATE-PREF" for item in cards)
+    assert not calls
+
+
+def test_finance_legacy_remote_provider_also_uses_public_titles(brief_feeds, monkeypatch):
+    prompts = []
+
+    def generate(prompt):
+        prompts.append(prompt)
+        return "Rates held steady."
+
+    monkeypatch.setenv("MODEL_PROVIDER", "mistral")
+    monkeypatch.setattr(brief, "generate_llm_text", generate)
+    assert brief.build_finance_section()[0]["summary"] == "Rates held steady."
+    assert len(prompts) == 1
+    assert "Rates held steady." in prompts[0]
+    for private in ("PRIVATE-PREF", "Private theme", "A new acquisition", "The generic RSS description"):
+        assert private not in prompts[0]
+
+
+def test_slow_feeds_leave_time_for_all_three_features(transport, brief_feeds, monkeypatch):
+    now = 0
+    fetch_finance = brief.fetch_rss_items
+    fetch_news = brief.fetch_rss_headlines
+    fetch_article = brief.fetch_article_text
+    monkeypatch.setattr(hosted, "time", SimpleNamespace(monotonic=lambda: now))
+
+    def delayed(fetch):
+        def retrieve(*args, **kwargs):
+            nonlocal now
+            now += 25
+            return fetch(*args, **kwargs)
+        return retrieve
+
+    def respond(request):
+        nonlocal now
+        now += 4
+        if request.url.host == "api.cloudflare.com":
+            return httpx.Response(503)
+        return valid_brief_completion(request)
+
+    calls = transport(respond)
+    monkeypatch.setattr(brief, "fetch_rss_items", delayed(fetch_finance))
+    monkeypatch.setattr(brief, "fetch_rss_headlines", delayed(fetch_news))
+    monkeypatch.setattr(brief, "fetch_article_text", delayed(fetch_article))
+    result = brief.generate_morning_brief(date(2026, 1, 1))
+    assert result["daily_quote"][0]["generated_by"] == "groq"
     assert result["finance"][0]["generated_by"] == "groq"
-    assert len(calls) == 4
+    assert [item["summary_provider"] for item in result["news"]] == ["groq"] + ["rss"] * 5
+    assert brief_feeds == ["0", "1"]
+    assert len(calls) == result["text_usage"]["requests"] == 5
+
+
+@pytest.mark.parametrize("unavailable", ["tokens", "time", "circuits", "credentials"])
+def test_news_skips_article_fetch_without_inference_capacity(
+    transport, brief_feeds, monkeypatch, unavailable
+):
+    calls = transport(lambda request: pytest.fail("Unexpected inference attempt"))
+    with hosted.text_run(inference_only=True) as run:
+        if unavailable == "tokens":
+            run.reserved = hosted.MAX_RESERVED_TOKENS - 400
+        elif unavailable == "time":
+            run.inference_elapsed = hosted.RUN_SECONDS
+        elif unavailable == "circuits":
+            run.disabled.update(hosted.MODELS)
+        else:
+            monkeypatch.setenv("CLOUDFLARE_TEXT_URL", "https://example.invalid/cloudflare")
+            monkeypatch.setenv("GROQ_TEXT_URL", "https://example.invalid/groq")
+        result = brief.build_news_section()
+    assert [item["summary"] for item in result] == [f"RSS {i}." for i in range(6)]
+    assert all(item["summary_provider"] == "rss" for item in result)
+    assert not brief_feeds and not calls
 
 
 def test_invalid_structured_outputs_use_deterministic_features(transport, monkeypatch):
@@ -196,7 +331,9 @@ def test_invalid_structured_outputs_use_deterministic_features(transport, monkey
     story = {"summary": "Original RSS."}
     assert brief.summarize_article(story, "Original article.") == "Original RSS."
     assert story["summary_provider"] == "rss"
-    assert brief._finance_intelligence_cards([{"title": "Rates stable"}], [], [])[0]["generated_by"] == "fallback"
+    headlines = [{"title": "Rates stable"}]
+    cards = brief._finance_intelligence_cards(headlines, [], [], public_headlines=headlines)
+    assert cards[0]["generated_by"] == "fallback"
 
 
 def test_task_privacy_and_validated_secondary(transport, monkeypatch):

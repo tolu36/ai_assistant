@@ -468,6 +468,21 @@ def uses_hosted_text() -> bool:
     return any(provider in hosted_text.MODELS for provider in _provider_chain())
 
 
+def uses_remote_text() -> bool:
+    return any(provider == "mistral" or provider in hosted_text.MODELS
+               for provider in _provider_chain())
+
+
+def text_generation_available(min_prompt_bytes: int) -> bool:
+    for provider in _provider_chain():
+        if provider in hosted_text.MODELS:
+            if hosted_text.can_generate(provider, min_prompt_bytes, _model_max_tokens()):
+                return True
+        elif provider in ("transformers", "llama_cpp") or (provider == "mistral" and _mistral_api_key()):
+            return True
+    return False
+
+
 def _parse_with_model(text: str, provider: str) -> Optional[Dict[str, Any]]:
     try:
         prompt = _PARSE_PROMPT.format(instruction=text)

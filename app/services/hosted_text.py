@@ -22,6 +22,8 @@ MAX_ATTEMPTS = 6
 MAX_RESERVED_TOKENS = 20000
 RUN_SECONDS = 20
 REQUEST_SECONDS = 6
+# Leave time for the first request in each brief section and one failed attempt.
+BRIEF_REQUEST_SECONDS = 5
 _OBSERVATIONS = {}
 
 
@@ -38,23 +40,34 @@ logging.getLogger("httpx").addFilter(_omit_provider_request_log)
 
 @dataclass
 class TextRun:
-    deadline: float = field(default_factory=lambda: time.monotonic() + RUN_SECONDS)
+    deadline: float | None = field(default_factory=lambda: time.monotonic() + RUN_SECONDS)
+    inference_elapsed: float = 0.0
     attempts: int = 0
     reserved: int = 0
     reported_tokens: int = 0
     disabled: set = field(default_factory=set)
+
+    def remaining_seconds(self, now):
+        if self.deadline is None:
+            return RUN_SECONDS - self.inference_elapsed
+        return self.deadline - now
+
+    def can_attempt(self, size, output, remaining):
+        return (0 < size <= MAX_PROMPT_BYTES and output >= 1 and remaining > 0
+                and self.attempts < MAX_ATTEMPTS
+                and self.reserved + size + 128 + output <= MAX_RESERVED_TOKENS)
 
 
 _CURRENT = ContextVar("text_run", default=None)
 
 
 @contextmanager
-def text_run():
+def text_run(*, inference_only=False):
     current = _CURRENT.get()
     if current is not None:
         yield current
         return
-    run = TextRun()
+    run = TextRun(deadline=None) if inference_only else TextRun()
     token = _CURRENT.set(run)
     try:
         yield run
@@ -113,6 +126,14 @@ async def _post(url, key, payload, timeout):
             return json.loads(body)
 
 
+def can_generate(provider, min_prompt_bytes, max_tokens):
+    run = _CURRENT.get() or TextRun()
+    _, key, _ = _settings(provider)
+    return (bool(key) and provider not in run.disabled
+            and run.can_attempt(min_prompt_bytes, min(512, max_tokens),
+                                run.remaining_seconds(time.monotonic())))
+
+
 def generate(provider, prompt, max_tokens):
     run = _CURRENT.get()
     url, key, model = _settings(provider)
@@ -121,16 +142,17 @@ def generate(provider, prompt, max_tokens):
     size = len(prompt.encode("utf-8"))
     output = min(512, max_tokens)
     reserve = size + 128 + output  # UTF-8 byte upper estimate plus chat framing.
-    remaining = run.deadline - time.monotonic()
-    if (not 0 < size <= MAX_PROMPT_BYTES or output < 1 or remaining <= 0 or
-            run.attempts >= MAX_ATTEMPTS or run.reserved + reserve > MAX_RESERVED_TOKENS):
+    started = time.monotonic()
+    remaining = run.remaining_seconds(started)
+    if not run.can_attempt(size, output, remaining):
         raise RuntimeError("Text budget exhausted")
     run.attempts += 1
     run.reserved += reserve
     payload = {"model": model, "messages": [{"role": "user", "content": prompt}],
                "stream": False, "reasoning_effort": "low"}
     payload["max_tokens" if provider == "cloudflare" else "max_completion_tokens"] = output
-    timeout = min(REQUEST_SECONDS, remaining)
+    request_limit = BRIEF_REQUEST_SECONDS if run.deadline is None else REQUEST_SECONDS
+    timeout = min(request_limit, remaining)
     error = None
     reachable = False
     try:
@@ -150,7 +172,7 @@ def generate(provider, prompt, max_tokens):
         content = message["content"]
         if (choice.get("finish_reason") != "stop" or message.get("role") != "assistant"
                 or message.get("tool_calls") or message.get("refusal") or not isinstance(content, str)
-                or not content.strip() or time.monotonic() >= run.deadline):
+                or not content.strip() or time.monotonic() >= started + timeout):
             raise ValueError("incomplete response")
     except httpx.HTTPStatusError as exc:
         reachable = True
@@ -162,6 +184,8 @@ def generate(provider, prompt, max_tokens):
     except (ValueError, TypeError, IndexError, KeyError, AttributeError):
         reachable = True
         error = "invalid_response"
+    finally:
+        run.inference_elapsed += time.monotonic() - started
     _OBSERVATIONS[provider] = ((url, model, hash(key)), {
         "at": datetime.now(timezone.utc).isoformat(), "reachable": reachable,
         "verified": error is None, "error": error,
