@@ -1,5 +1,4 @@
 import hmac
-import os
 
 import config
 from fastapi import FastAPI, Request
@@ -21,21 +20,16 @@ PRIVATE_API_PREFIXES = (
 )
 
 
-def _app_access_token() -> str:
-    value = os.getenv("APP_ACCESS_TOKEN")
-    if value is not None:
-        return value.strip()
-    return config.APP_ACCESS_TOKEN.strip()
-
-
 @app.middleware("http")
 async def require_app_access_token(request: Request, call_next):
-    expected = _app_access_token()
-    if not expected or request.method == "OPTIONS":
-        return await call_next(request)
-
     path = request.url.path
     if not any(path == prefix or path.startswith(f"{prefix}/") for prefix in PRIVATE_API_PREFIXES):
+        return await call_next(request)
+
+    expected = config.app_access_token()
+    if expected is None:
+        return JSONResponse({"detail": "Application authentication is unavailable."}, status_code=503)
+    if expected == "":
         return await call_next(request)
 
     supplied = request.headers.get("X-App-Token", "")
@@ -43,7 +37,7 @@ async def require_app_access_token(request: Request, call_next):
     if authorization.lower().startswith("bearer "):
         supplied = authorization[7:].strip()
 
-    if hmac.compare_digest(supplied, expected):
+    if supplied.isascii() and hmac.compare_digest(supplied, expected):
         return await call_next(request)
 
     return JSONResponse(

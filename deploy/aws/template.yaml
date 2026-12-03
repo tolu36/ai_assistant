@@ -71,6 +71,22 @@ Parameters:
     AllowedValues:
       - fallback
       - mistral
+      - cloudflare
+      - groq
+  ModelFallbackProvider:
+    Type: String
+    Default: fallback
+    AllowedValues: [fallback, cloudflare, groq]
+  CloudflareTextModel:
+    Type: String
+    Default: "@cf/openai/gpt-oss-20b"
+  GroqTextModel:
+    Type: String
+    Default: openai/gpt-oss-20b
+  HostedTaskText:
+    Type: String
+    Default: "false"
+    AllowedValues: ["false", "true"]
   ScheduleExpression:
     Type: String
     Default: cron(0 9 * * ? *)
@@ -163,7 +179,10 @@ Resources:
           TIMEZONE: !Ref ScheduleTimezone
           CALENDAR_PROVIDER: mock
           MODEL_PROVIDER: !Ref ModelProvider
-          MODEL_FALLBACK_PROVIDER: fallback
+          MODEL_FALLBACK_PROVIDER: !Ref ModelFallbackProvider
+          CLOUDFLARE_TEXT_MODEL: !Ref CloudflareTextModel
+          GROQ_TEXT_MODEL: !Ref GroqTextModel
+          HOSTED_TASK_TEXT: !Ref HostedTaskText
           NEWS_SUMMARY_PROVIDER: !Ref NewsSummaryProvider
           FINANCE_INTELLIGENCE_PROVIDER: !Ref FinanceIntelligenceProvider
           DAILY_QUOTE_ENABLED: !Ref DailyQuoteEnabled
@@ -181,7 +200,7 @@ Resources:
           MORNING_BRIEF_TO_EMAIL: !Ref MorningBriefToEmail
           MORNING_BRIEF_SUBJECT_PREFIX: Personal AI Assistant
           MORNING_BRIEF_EMAIL_ENABLED: "false"
-          MORNING_BRIEF_PREGENERATE_AUDIO: "true"
+          MORNING_BRIEF_PREGENERATE_AUDIO: "false"
           BRIEF_AUDIO_RETENTION_DAYS: !Ref BriefAudioRetentionDays
           BRIEF_AUDIO_OBJECT_BUCKET: !Ref CloudflareR2BucketName
           BRIEF_AUDIO_OBJECT_ENDPOINT_URL: !Ref CloudflareR2EndpointUrl

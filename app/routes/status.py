@@ -21,6 +21,7 @@ from config import (
     secrets_configured,
 )
 from app.services.push_notifications import notification_status
+from app.services.tts import live_tts_state
 
 router = APIRouter()
 
@@ -68,6 +69,7 @@ def system_status():
         "tts_provider": "mistral",
         "tts_model": _env("MISTRAL_TTS_MODEL", MISTRAL_TTS_MODEL),
         "tts_configured": secret_status.get("mistral_api_key", False),
+        "live_tts_state": live_tts_state(),
         "push_configured": notification_status(include_count=False)["enabled"],
         "auth_configured": secret_status.get("app_access_token", False),
         "timezone": _env("TIMEZONE", TIMEZONE),

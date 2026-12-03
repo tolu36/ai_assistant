@@ -40,7 +40,10 @@ def _manifest_with_urls(brief_id: str, manifest: dict) -> dict:
 
 @router.get("/brief/{brief_id}")
 def get_saved_brief_audio_manifest(brief_id: str):
-    manifest = load_brief_audio_manifest(brief_id)
+    try:
+        manifest = load_brief_audio_manifest(brief_id)
+    except BriefAudioError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
     if not manifest:
         raise HTTPException(status_code=404, detail="Saved audio is not available yet.")
     return _manifest_with_urls(brief_id, manifest)
@@ -60,7 +63,10 @@ def create_saved_brief_audio(brief_id: str):
 
 @router.get("/brief/{brief_id}/{section}/{chunk_index}")
 def get_saved_brief_audio_chunk(brief_id: str, section: str, chunk_index: int):
-    result = get_brief_audio_chunk(brief_id, section, chunk_index)
+    try:
+        result = get_brief_audio_chunk(brief_id, section, chunk_index)
+    except BriefAudioError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
     if not result:
         raise HTTPException(status_code=404, detail="Saved audio chunk not found.")
     chunk = result["metadata"]

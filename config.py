@@ -75,13 +75,44 @@ def get_secret_value(name: str, default: str = "", required: bool = False) -> st
 
 def secrets_configured() -> dict[str, bool]:
     names = (
-        "APP_ACCESS_TOKEN",
         "SMTP_PASSWORD",
         "MISTRAL_API_KEY",
         "PUSH_VAPID_PUBLIC_KEY",
         "PUSH_VAPID_PRIVATE_KEY",
     )
-    return {name.lower(): bool(get_secret_value(name)) for name in names}
+    return {
+        "app_access_token": bool(app_access_token()),
+        **{name.lower(): bool(get_secret_value(name)) for name in names},
+    }
+
+
+def _load_app_access_token() -> str | None:
+    value = os.getenv("APP_ACCESS_TOKEN")
+    if value is not None:
+        return value
+    if SECRETS_PROVIDER == "ssm":
+        try:
+            return _get_ssm_secret("APP_ACCESS_TOKEN")
+        except Exception:
+            return None
+    return ""
+
+
+def app_access_token() -> str | None:
+    """Return a valid token, an empty local token, or None for unavailable auth."""
+    value = os.getenv("APP_ACCESS_TOKEN", APP_ACCESS_TOKEN)
+    if not isinstance(value, str):
+        return None
+    value = value.strip()
+    if not value:
+        if (SECRETS_PROVIDER == "env"
+                and os.getenv("STORAGE_PROVIDER", STORAGE_PROVIDER).lower() == "sqlite"
+                and "AWS_LAMBDA_FUNCTION_NAME" not in os.environ):
+            return ""
+        return None
+    if not value.isascii() or not value.isprintable():
+        return None
+    return value
 
 
 TIMEZONE = _env("TIMEZONE", "UTC")
@@ -167,7 +198,7 @@ NOTIFICATION_DB_PATH = os.getenv("NOTIFICATION_DB_PATH", "data/notifications.db"
 STORAGE_PROVIDER = _env("STORAGE_PROVIDER", "sqlite")
 DYNAMODB_TABLE_NAME = _env("DYNAMODB_TABLE_NAME", "personal-ai-assistant")
 DYNAMODB_USER_ID = _env("DYNAMODB_USER_ID", "default")
-APP_ACCESS_TOKEN = get_secret_value("APP_ACCESS_TOKEN", "")
+APP_ACCESS_TOKEN = _load_app_access_token()
 SCOPES = [
     "https://www.googleapis.com/auth/calendar.events",
     "https://www.googleapis.com/auth/calendar.readonly",
@@ -202,6 +233,11 @@ PUSH_VAPID_SUBJECT = _env(
 
 MODEL_PROVIDER = os.getenv("MODEL_PROVIDER", "fallback")
 MODEL_FALLBACK_PROVIDER = os.getenv("MODEL_FALLBACK_PROVIDER", "transformers")
+# Load only selected hosted credentials through the existing env/SSM mechanism.
+_text_chain = {MODEL_PROVIDER.lower(), MODEL_FALLBACK_PROVIDER.lower()} if MODEL_PROVIDER != "fallback" else set()
+CLOUDFLARE_ACCOUNT_ID = get_secret_value("CLOUDFLARE_ACCOUNT_ID") if "cloudflare" in _text_chain else ""
+CLOUDFLARE_AI_TOKEN = get_secret_value("CLOUDFLARE_AI_TOKEN") if "cloudflare" in _text_chain else ""
+GROQ_API_KEY = get_secret_value("GROQ_API_KEY") if "groq" in _text_chain else ""
 MODEL_NAME = os.getenv("OPEN_SOURCE_MODEL", "Qwen/Qwen2.5-0.5B-Instruct")
 MODEL_MAX_TOKENS = int(os.getenv("MODEL_MAX_TOKENS", "256"))
 MODEL_TEMPERATURE = float(os.getenv("MODEL_TEMPERATURE", "0.1"))
@@ -223,6 +259,6 @@ MISTRAL_TTS_VOICE_ID = os.getenv("MISTRAL_TTS_VOICE_ID", "gb_oliver_confident")
 MISTRAL_TTS_RESPONSE_FORMAT = os.getenv("MISTRAL_TTS_RESPONSE_FORMAT", "mp3")
 MISTRAL_TTS_MAX_CHARS = int(os.getenv("MISTRAL_TTS_MAX_CHARS", "1400"))
 MORNING_BRIEF_PREGENERATE_AUDIO = os.getenv(
-    "MORNING_BRIEF_PREGENERATE_AUDIO", "true"
+    "MORNING_BRIEF_PREGENERATE_AUDIO", "false"
 ).lower() in ("1", "true", "yes")
 FINANCE_TICKER_FEED_LIMIT = int(os.getenv("FINANCE_TICKER_FEED_LIMIT", "4"))

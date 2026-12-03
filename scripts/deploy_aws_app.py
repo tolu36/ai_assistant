@@ -62,8 +62,12 @@ def deploy(args: argparse.Namespace) -> None:
 
     email = value("MORNING_BRIEF_TO_EMAIL") or value("SMTP_USERNAME")
     model_provider = value("MODEL_PROVIDER", "fallback")
-    if model_provider not in ("fallback", "mistral"):
+    if model_provider not in ("fallback", "mistral", "cloudflare", "groq"):
         model_provider = "fallback"
+
+    fallback_provider = "fallback"
+    if model_provider in ("cloudflare", "groq"):
+        fallback_provider = value("MODEL_FALLBACK_PROVIDER", "fallback")
 
     params = {
         "AppName": "personal-ai-assistant",
@@ -91,6 +95,10 @@ def deploy(args: argparse.Namespace) -> None:
         "DailyQuoteEnabled": value("DAILY_QUOTE_ENABLED", "true"),
         "DailyNoteProvider": value("DAILY_NOTE_PROVIDER", "auto"),
         "ModelProvider": model_provider,
+        "ModelFallbackProvider": fallback_provider,
+        "CloudflareTextModel": value("CLOUDFLARE_TEXT_MODEL", "@cf/openai/gpt-oss-20b"),
+        "GroqTextModel": value("GROQ_TEXT_MODEL", "openai/gpt-oss-20b"),
+        "HostedTaskText": value("HOSTED_TASK_TEXT", "false"),
         "PipelineScheduleExpression": value(
             "PIPELINE_SCHEDULE_EXPRESSION",
             "cron(45 8 * * ? *)",

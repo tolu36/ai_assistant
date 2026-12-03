@@ -123,6 +123,15 @@ def save_morning_brief(brief: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+def has_delivery_receipt(day: str, recipient: str) -> bool:
+    key = {"pk": _pk(), "sk": f"DELIVERY#{day}#{recipient}"}
+    return "Item" in _table().get_item(Key=key, ConsistentRead=True)
+
+
+def record_delivery(day: str, recipient: str) -> None:
+    _table().put_item(Item={"pk": _pk(), "sk": f"DELIVERY#{day}#{recipient}"})
+
+
 def _subscription_id(endpoint: str) -> str:
     return hashlib.sha256(endpoint.encode("utf-8")).hexdigest()[:32]
 
@@ -193,6 +202,7 @@ def list_morning_briefs(limit: int = 10) -> List[Dict[str, Any]]:
 
     response = _table().query(
         KeyConditionExpression=Key("pk").eq(_pk()) & Key("sk").begins_with("BRIEF#"),
+        ConsistentRead=True,
         ScanIndexForward=False,
         Limit=max(1, min(100, int(limit))),
     )
@@ -209,6 +219,7 @@ def list_morning_briefs(limit: int = 10) -> List[Dict[str, Any]]:
 def get_morning_brief(brief_id: str) -> Dict[str, Any] | None:
     item = _table().get_item(
         Key={"pk": _pk(), "sk": f"BRIEF#{brief_id}"},
+        ConsistentRead=True,
     ).get("Item")
     if not item:
         return None
