@@ -238,6 +238,7 @@ def _send_web_push(subscription: Dict[str, Any], payload: Dict[str, Any]) -> Dic
 
     try:
         from pywebpush import WebPushException, webpush
+        from requests.exceptions import RequestException
     except ModuleNotFoundError as exc:
         raise PushNotificationError(
             "pywebpush is not installed. Install requirements before sending push notifications."
@@ -250,15 +251,15 @@ def _send_web_push(subscription: Dict[str, Any], payload: Dict[str, Any]) -> Dic
             vapid_private_key=_configured_private_key(),
             vapid_claims={"sub": _configured_subject()},
             ttl=3600,
+            timeout=10,
         )
         return {"status": "sent", "stale": False}
-    except WebPushException as exc:
+    except (WebPushException, RequestException) as exc:
         status_code = getattr(getattr(exc, "response", None), "status_code", None)
         return {
             "status": "failed",
             "status_code": status_code,
             "stale": status_code in (404, 410),
-            "detail": str(exc),
         }
 
 

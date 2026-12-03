@@ -159,12 +159,37 @@ curl.exe "$url/status" -H "X-App-Token: $token"
 Then install the PWA from Android Chrome and tap **Enable Notifications** under
 System Status if the phone has not already been subscribed.
 
-The morning pipeline schedules are created by `deploy/aws/template.yaml`. The
-preparation run starts at 8:45 AM America/Toronto so brief audio can be ready
-before 9 AM. The notification run stays at 9 AM America/Toronto and also checks
-that saved audio exists before sending the phone notification. Hosted scheduled
-email is disabled by `MORNING_BRIEF_EMAIL_ENABLED=false`. Each schedule retries
-failed runs at most 3 times within one hour.
+### Scheduled delivery and retries
+
+The template schedules preparation for 8:45 AM America/Toronto. It saves the
+text brief before attempting optional audio. At 9 AM, the send job uses the
+same-day history ID. If preparation missed, it saves a last-resort text edition
+from preferences and bundled content, without fresh headlines, AI or RSS calls.
+It checks cached audio status only after dispatch. Missing credits, audio or R2
+access therefore do not hold up a phone notification. The current frontend
+still gates cached playback on live TTS status. [Playback follow-up #5](https://github.com/tolu36/ai_assistant/issues/5).
+
+Web Push attempts each outstanding subscription with a 10-second connect/read
+timeout. A transport failure on one device allows later devices to receive the
+brief. Expired subscriptions (HTTP 404/410) are removed. Optional SMTP email
+runs after push when `MORNING_BRIEF_EMAIL_ENABLED=true`; the hosted default is
+false. After both attempts, outstanding push, SMTP or receipt failures surface
+as function errors. An email receipt read failure skips SMTP for that attempt.
+A write failure after SMTP acceptance can cause a second email on retry.
+
+Daily receipts record provider acceptance per subscription and for email.
+Sequential retries skip recorded successes. A provider timeout with an unknown
+outcome, overlapping invocations, or a crash before a receipt is written can
+produce duplicates. A receipt does not confirm that the device displayed a
+notification.
+
+Scheduler invokes Lambda asynchronously. The template allows up to three
+Scheduler retries within one hour when delivering the event to Lambda.
+Lambda handles subsequent function errors under its own asynchronous retry
+policy. Verify the effective deployed Lambda policy during hosted acceptance
+in [issue #6](https://github.com/tolu36/ai_assistant/issues/6).
+[AWS Scheduler invocation](https://docs.aws.amazon.com/lambda/latest/dg/with-eventbridge-scheduler.html)
+and [Lambda asynchronous error handling](https://docs.aws.amazon.com/lambda/latest/dg/invocation-async-error-handling.html).
 
 Keep this as the only active production schedule. Do not add another scheduled
 runner for `scripts/send_morning_brief.py`, or the app can send duplicate

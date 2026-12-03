@@ -67,15 +67,18 @@ def _send_scheduled_email(brief: dict) -> dict:
     if not MORNING_BRIEF_EMAIL_ENABLED:
         return {"status": "disabled"}
     day = brief["date"]
-    if has_delivery_receipt(day, "email"):
-        return {"status": "already_sent"}
+    stage = "receipt read"
     try:
+        if has_delivery_receipt(day, "email"):
+            return {"status": "already_sent"}
+        stage = "SMTP"
         email = send_morning_brief_email(brief)
+        if email["status"] == "sent":
+            stage = "receipt write after SMTP acceptance"
+            record_delivery(day, "email")
+        return {"status": email["status"]}
     except Exception as exc:
-        return {"status": "failed", "error_type": type(exc).__name__}
-    if email["status"] == "sent":
-        record_delivery(day, "email")
-    return {"status": email["status"]}
+        return {"status": "failed", "detail": f"{stage}, {type(exc).__name__}"}
 
 
 def _send_morning_brief() -> dict:
@@ -84,10 +87,20 @@ def _send_morning_brief() -> dict:
         saved = save_morning_brief(generate_recovery_brief())
 
     brief = dict(saved["brief"], history_id=saved["id"])
+    failures = []
+    try:
+        notification = notify_morning_brief_ready(brief, saved["id"])
+        if notification.get("failed", 0) > notification.get("stale_deleted", 0):
+            failures.append("push failed for outstanding subscriptions")
+    except Exception as exc:
+        # A channel-level failure (e.g. reading receipts) still permits email.
+        failures.append(f"push failed ({type(exc).__name__})")
+
     email = _send_scheduled_email(brief)
-    notification = notify_morning_brief_ready(brief, saved["id"])
-    if notification.get("failed", 0) > notification.get("stale_deleted", 0):
-        raise RuntimeError("Morning brief push failed. Retry outstanding subscriptions.")
+    if email["status"] == "failed":
+        failures.append(f"email failed ({email.get('detail', 'SMTP')})")
+    if failures:
+        raise RuntimeError("Morning brief delivery needs retry: " + ", ".join(failures))
 
     # Even a stalled cache read must happen after delivery and its receipts.
     try:
@@ -100,7 +113,7 @@ def _send_morning_brief() -> dict:
         status = "sent"
     elif "already_sent" in (notification["status"], email["status"]):
         status = "already_sent"
-    elif email["status"] == "failed" or notification.get("failed"):
+    elif notification.get("failed"):
         status = "failed"
     else:
         status = "skipped"

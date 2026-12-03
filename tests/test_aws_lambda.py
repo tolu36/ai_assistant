@@ -1,9 +1,13 @@
+import json
 from base64 import b64encode
+from smtplib import SMTPServerDisconnected
 from unittest.mock import Mock
 from zoneinfo import ZoneInfo
 
 import httpx
 import pytest
+import pywebpush
+from requests.exceptions import ConnectionError, Timeout
 
 from app.services import brief_audio, brief_generator, push_notifications, tts
 from app import aws_lambda
@@ -134,7 +138,8 @@ def test_preparation_audio_failure_still_delivers_saved_text(monkeypatch, failur
     assert provider.call_count == int(failure in ("402", "timeout", "r2_write"))
 
 
-def test_missed_preparation_saves_once_and_retries_only_failed_recipients(monkeypatch):
+@pytest.mark.parametrize("transport_error", [Timeout, ConnectionError])
+def test_missed_preparation_saves_once_and_retries_only_failed_recipients(monkeypatch, transport_error):
     remote_calls = Mock(side_effect=AssertionError)
     for name in ("_open_url", "fetch_rss_headlines", "fetch_rss_items", "_llm_daily_note", "generate_llm_text"):
         monkeypatch.setattr(brief_generator, name, remote_calls)
@@ -154,27 +159,34 @@ def test_missed_preparation_saves_once_and_retries_only_failed_recipients(monkey
             "endpoint": "https://example.invalid/" + name, "keys": {"auth": "a", "p256dh": "b"}
         })
 
+    subscriptions = sorted(
+        push_notifications.list_push_subscriptions(),
+        key=lambda row: row["subscription"]["endpoint"],
+    )
+    monkeypatch.setattr(push_notifications, "list_push_subscriptions", lambda: subscriptions)
     attempts = []
 
-    def push(subscription, payload):
-        endpoint = subscription["endpoint"]
-        attempts.append((endpoint, payload))
-        if endpoint.endswith("/two") and sum(e == endpoint for e, _ in attempts) == 1:
-            return {"status": "failed", "status_code": 503}
-        return {"status": "sent"}
+    def push(*, subscription_info, data, timeout, **kwargs):
+        assert timeout == 10
+        endpoint = subscription_info["endpoint"]
+        attempts.append((endpoint, json.loads(data)))
+        if len(attempts) == 1:
+            raise transport_error("private endpoint detail")
 
-    monkeypatch.setattr(push_notifications, "_send_web_push", push)
+    monkeypatch.setattr(pywebpush, "webpush", push)
     cache = Mock(side_effect=OSError)
     monkeypatch.setattr(aws_lambda, "brief_audio_status", cache)
     event = {"source": "aws.scheduler"}
     with pytest.raises(RuntimeError, match="push failed"):
         aws_lambda.handler(event, None)
+    assert [endpoint.rsplit("/", 1)[-1] for endpoint, _ in attempts] == ["one", "two"]
+    email.assert_called_once()
     cache.assert_not_called()
     retry = aws_lambda.handler(event, None)["body"]
     assert retry["notification"]["sent"] == retry["notification"]["already_sent"] == 1
     assert retry["audio_status"]["status"] == "error"
     assert aws_lambda.handler(event, None)["body"]["status"] == "already_sent"
-    assert len(attempts) == 3
+    assert [endpoint.rsplit("/", 1)[-1] for endpoint, _ in attempts] == ["one", "two", "one"]
     assert len(aws_lambda.list_morning_briefs()) == 1
     saved = aws_lambda.get_morning_brief(retry["history_id"])
     assert saved["brief"]["notices"][0]["title"] == "Live headlines unavailable"
@@ -192,3 +204,62 @@ def test_save_failure_prevents_delivery(monkeypatch):
     with pytest.raises(OSError, match="save failed"):
         aws_lambda._send_morning_brief()
     notify.assert_not_called()
+
+
+@pytest.mark.parametrize("stage", ["receipt read", "SMTP", "receipt write after SMTP acceptance"])
+def test_email_failure_retries_after_phone_delivery(monkeypatch, stage):
+    day = "2026-05-14"
+    saved = {"id": "brief-1", "brief": {"date": day}}
+    monkeypatch.setattr(aws_lambda, "_latest_prepared_morning_brief", lambda: saved)
+    monkeypatch.setattr(aws_lambda, "MORNING_BRIEF_EMAIL_ENABLED", True)
+    monkeypatch.setenv("PUSH_VAPID_PUBLIC_KEY", "test")
+    monkeypatch.setenv("PUSH_VAPID_PRIVATE_KEY", "test")
+    device = push_notifications.save_push_subscription({
+        "endpoint": "https://example.invalid/device", "keys": {"auth": "a", "p256dh": "b"}
+    })
+    phone = Mock(return_value={"status": "sent"})
+    monkeypatch.setattr(push_notifications, "_send_web_push", phone)
+    smtp = Mock(return_value={"status": "sent"})
+    monkeypatch.setattr(aws_lambda, "send_morning_brief_email", smtp)
+    if stage == "SMTP":
+        smtp.side_effect = [SMTPServerDisconnected("synthetic"), {"status": "sent"}]
+    else:
+        operation = "has_delivery_receipt" if stage == "receipt read" else "record_delivery"
+        original = getattr(aws_lambda, operation)
+
+        def fail_once(day, recipient):
+            assert push_notifications.has_delivery_receipt(day, device["endpoint_hash"])
+            monkeypatch.setattr(aws_lambda, operation, original)
+            raise OSError("synthetic")
+
+        monkeypatch.setattr(aws_lambda, operation, fail_once)
+
+    event = {"source": "aws.scheduler"}
+    with pytest.raises(RuntimeError, match="email failed") as error:
+        aws_lambda.handler(event, None)
+    assert stage in str(error.value)
+    phone.assert_called_once()
+    assert smtp.call_count == int(stage != "receipt read")
+    assert not push_notifications.has_delivery_receipt(day, "email")
+
+    retry = aws_lambda.handler(event, None)["body"]
+    assert retry["notification"]["status"] == "already_sent"
+    assert retry["email"]["status"] == "sent"
+    assert aws_lambda.handler(event, None)["body"]["status"] == "already_sent"
+    phone.assert_called_once()
+    assert smtp.call_count == (1 if stage == "receipt read" else 2)
+
+
+def test_both_channel_errors_are_reported_after_both_attempts(monkeypatch):
+    saved = {"id": "brief-1", "brief": {"date": "2026-05-14"}}
+    monkeypatch.setattr(aws_lambda, "_latest_prepared_morning_brief", lambda: saved)
+    monkeypatch.setattr(aws_lambda, "MORNING_BRIEF_EMAIL_ENABLED", True)
+    phone = Mock(side_effect=OSError("private detail"))
+    smtp = Mock(side_effect=SMTPServerDisconnected("private detail"))
+    monkeypatch.setattr(aws_lambda, "notify_morning_brief_ready", phone)
+    monkeypatch.setattr(aws_lambda, "send_morning_brief_email", smtp)
+    with pytest.raises(RuntimeError, match="push failed.*email failed") as error:
+        aws_lambda.handler({"source": "aws.scheduler"}, None)
+    assert "private detail" not in str(error.value)
+    phone.assert_called_once()
+    smtp.assert_called_once()
