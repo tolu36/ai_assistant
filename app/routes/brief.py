@@ -55,10 +55,14 @@ def get_brief_history(limit: int = 10):
 
 
 @router.get("/history/{brief_id}")
-def get_brief_history_item(brief_id: str):
+def get_brief_history_item(brief_id: str, include_audio_status: bool = True):
     saved = get_saved_morning_brief(brief_id)
     if not saved:
         raise HTTPException(status_code=404, detail="Morning brief not found.")
     saved.setdefault("brief", {})["history_id"] = saved["id"]
-    saved["audio_status"] = brief_audio_status(saved["id"])
+    saved["audio_status"] = (
+        brief_audio_status(saved["id"])
+        if include_audio_status
+        else {"available": False, "status": "unchecked"}
+    )
     return saved

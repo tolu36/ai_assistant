@@ -499,8 +499,7 @@ function resetReadBrief(data) {
     manifest: null,
     pending: null,
   };
-  if (readCache) loadReadCache(readCache);
-  else updateReadAvailability();
+  updateReadAvailability();
   setReadStatus("");
 }
 
@@ -1330,21 +1329,21 @@ function renderBriefData(data) {
         "error",
       ),
     );
-    return;
+  } else {
+    const dailyNote = renderDailyNote(data.daily_quote || []);
+    if (dailyNote) {
+      brief.appendChild(dailyNote);
+    }
+    const notices = renderBriefNotices(data.notices || []);
+    if (notices) {
+      brief.appendChild(notices);
+    }
+    brief.appendChild(renderSection("News", data.news || [], "News"));
+    brief.appendChild(renderSection("Sports", data.sports || [], "Sports"));
+    brief.appendChild(renderFinanceSection(data.finance || []));
   }
 
-  const dailyNote = renderDailyNote(data.daily_quote || []);
-  if (dailyNote) {
-    brief.appendChild(dailyNote);
-  }
-  const notices = renderBriefNotices(data.notices || []);
-  if (notices) {
-    brief.appendChild(notices);
-  }
-  brief.appendChild(renderSection("News", data.news || [], "News"));
-  brief.appendChild(renderSection("Sports", data.sports || [], "Sports"));
-  brief.appendChild(renderFinanceSection(data.finance || []));
-
+  if (readCache) loadReadCache(readCache);
 }
 
 async function loadBrief() {
@@ -1363,6 +1362,11 @@ async function loadBrief() {
   }
 }
 
+async function loadSavedBrief(briefId) {
+  const saved = await fetchJson(`/brief/history/${encodeURIComponent(briefId)}?include_audio_status=false`);
+  renderBriefData(saved.brief || {});
+}
+
 async function loadInitialBrief() {
   const params = new URLSearchParams(window.location.search);
   const briefId = params.get("brief_id");
@@ -1376,8 +1380,7 @@ async function loadInitialBrief() {
   brief.appendChild(createNotice("Opening saved morning brief..."));
 
   try {
-    const saved = await fetchJson(`/brief/history/${encodeURIComponent(briefId)}`);
-    renderBriefData(saved.brief || {});
+    await loadSavedBrief(briefId);
     window.history.replaceState({}, "", "/");
   } catch (error) {
     brief.innerHTML = "";
@@ -1417,8 +1420,7 @@ async function loadBriefHistory() {
         button.disabled = true;
         button.textContent = "Opening...";
         try {
-          const saved = await fetchJson(`/brief/history/${entry.id}`);
-          renderBriefData(saved.brief || {});
+          await loadSavedBrief(entry.id);
           window.scrollTo({ top: 0, behavior: "smooth" });
         } catch (error) {
           window.alert(error.message);

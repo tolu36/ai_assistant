@@ -1,9 +1,9 @@
-const CACHE_NAME = "personal-ai-assistant-shell-v13";
+const CACHE_NAME = "personal-ai-assistant-shell-v14";
 
 const SHELL_ASSETS = [
   "/",
   "/manifest.webmanifest",
-  "/static/app.js?v=audio-20261203",
+  "/static/app.js?v=audio-20261203-2",
   "/static/styles.css",
   "/static/icons/icon-192.png",
   "/static/icons/icon-512.png",

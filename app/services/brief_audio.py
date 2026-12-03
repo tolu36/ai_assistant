@@ -107,6 +107,9 @@ def _object_client():
         "service_name": "s3",
         "config": Config(
             signature_version="s3v4",
+            connect_timeout=2,
+            read_timeout=3,
+            retries={"mode": "standard", "total_max_attempts": 1},
             proxies=None if OUTBOUND_HTTP_TRUST_ENV else {},
         ),
     }

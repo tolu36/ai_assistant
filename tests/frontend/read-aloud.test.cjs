@@ -27,7 +27,7 @@ async function until(predicate) {
   assert.fail("Expected playback transition did not happen.");
 }
 
-function makeApp(t, { voices = [network, british], speakSupported = true, fetchResponse } = {}) {
+function makeApp(t, { voices = [network, british], speakSupported = true, fetchResponse, search = "" } = {}) {
   const requests = [];
   const audios = [];
   const utterances = [];
@@ -41,6 +41,10 @@ function makeApp(t, { voices = [network, british], speakSupported = true, fetchR
   const makeElement = (value = "") => ({
     value, textContent: "", disabled: false, children: [], events: {},
     appendChild(child) { this.children.push(child); },
+    set innerHTML(value) {
+      assert.equal(value, "");
+      this.children = [];
+    },
     replaceChildren() { this.children = []; },
     addEventListener(name, callback) { this.events[name] = callback; },
   });
@@ -66,6 +70,10 @@ function makeApp(t, { voices = [network, british], speakSupported = true, fetchR
   }
   const window = {
     Audio: StubAudio, URL, fetch: true, addEventListener() {},
+    location: { search },
+    history: { replaceState() {} },
+    scrollTo() {},
+    alert(message) { assert.fail(message); },
     prompt() { prompts += 1; return null; },
   };
   if (speakSupported) {
@@ -95,7 +103,7 @@ function makeApp(t, { voices = [network, british], speakSupported = true, fetchR
       createObjectURL: () => `blob:synthetic-${++nextBlob}`,
       revokeObjectURL: (url) => revoked.push(url),
     },
-    AbortController, setTimeout, clearTimeout,
+    AbortController, URLSearchParams, setTimeout, clearTimeout,
   });
   runInContext(source, context);
   const evaluate = (code) => runInContext(code, context);
@@ -108,7 +116,7 @@ function makeApp(t, { voices = [network, british], speakSupported = true, fetchR
     voicesChanged: () => speechEvents.dispatchEvent(new Event("voiceschanged")),
     open(data = brief) {
       context.testBrief = data;
-      evaluate("latestBriefData = testBrief; resetReadBrief(testBrief)");
+      evaluate("renderBriefData(testBrief)");
     },
     click(id) { return element(id).events.click(); },
     change(id, value) {
@@ -321,3 +329,55 @@ test("a failed saved chunk waits until Resume to switch to device speech", async
   app.utterances[0].onend();
   await finished;
 });
+
+function renderedText(element) {
+  return [element.textContent, ...element.children.map(renderedText)].join(" ");
+}
+
+for (const entryPoint of ["notification", "history"]) {
+  test(`${entryPoint} renders saved text before a separate, failing cache request`, async (t) => {
+    const lateCache = deferred();
+    const textUrl = "/brief/history/42?include_audio_status=false";
+    const cacheUrl = "/tts/brief/42";
+    const app = makeApp(t, {
+      search: entryPoint === "notification" ? "?brief_id=42" : "",
+      fetchResponse(url, options) {
+        if (url === "/brief/history?limit=10") {
+          return json([{ id: 42, brief_date: "2026-12-03", created_at: "2026-12-03T08:45:00Z" }]);
+        }
+        if (url === textUrl) {
+          assert.equal(options.headers["X-App-Token"], "synthetic-token");
+          return json({ brief, audio_status: { available: false, status: "unchecked" } });
+        }
+        assert.equal(url, cacheUrl);
+        assert.match(renderedText(app.element("brief")), /A synthetic story/);
+        return lateCache.promise;
+      },
+    });
+
+    if (entryPoint === "notification") {
+      await app.evaluate("loadInitialBrief()");
+    } else {
+      await app.click("load-history");
+      const open = app.element("brief-history").children[0].children[1];
+      await open.events.click();
+      assert.equal(open.disabled, false);
+    }
+    assert.deepEqual(app.requests.map(({ url }) => url), [
+      ...(entryPoint === "history" ? ["/brief/history?limit=10"] : []), textUrl, cacheUrl,
+    ]);
+    assert.match(renderedText(app.element("brief")), /A synthetic story/);
+    assert.match(app.element("read-availability").textContent, /Checking saved audio/);
+
+    app.change("read-section", "news");
+    const played = app.click("read-play");
+    lateCache.resolve(new Response(null, { status: 503 }));
+    await until(() => app.utterances.length === 1);
+    assert.equal(app.utterances[0].voice, british);
+    assert.match(app.utterances[0].text, /A synthetic story/);
+    assert.match(renderedText(app.element("brief")), /A synthetic story/);
+    app.utterances[0].onend();
+    await played;
+    assert.equal(app.element("read-status").textContent, "Finished.");
+  });
+}

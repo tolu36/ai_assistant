@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
-from botocore.exceptions import ClientError
+from botocore.exceptions import ClientError, ReadTimeoutError
 from fastapi.testclient import TestClient
 
 from app.main import app
@@ -340,3 +340,51 @@ def test_corrupt_audio_index_reports_cache_error_without_breaking_history(monkey
     assert saved.status_code == 200
     assert saved.json()["audio_status"] == {"available": False, "status": "error"}
     assert saved.json()["brief"]["news"] == ["Readable synthetic text."]
+
+
+def test_text_only_history_bypasses_r2_and_keeps_legacy_status_and_auth(monkeypatch):
+    monkeypatch.setenv("BRIEF_AUDIO_OBJECT_BUCKET", "synthetic")
+    monkeypatch.setenv("APP_ACCESS_TOKEN", "synthetic-app-token")
+    monkeypatch.setattr("app.routes.brief.get_saved_morning_brief", lambda brief_id: {
+        "id": brief_id, "brief": {"news": ["Saved synthetic story."]},
+    })
+    cache = Mock()
+    cache.get_object.side_effect = ReadTimeoutError(endpoint_url="https://example.invalid")
+    object_client = Mock(return_value=cache)
+    monkeypatch.setattr(brief_audio, "_object_client", object_client)
+    client = TestClient(app)
+    path = "/brief/history/42"
+
+    assert client.get(f"{path}?include_audio_status=false").status_code == 401
+    client.headers["X-App-Token"] = "synthetic-app-token"
+
+    text = client.get(f"{path}?include_audio_status=false")
+    assert text.status_code == 200
+    assert text.json() == {
+        "id": "42",
+        "brief": {"history_id": "42", "news": ["Saved synthetic story."]},
+        "audio_status": {"available": False, "status": "unchecked"},
+    }
+    object_client.assert_not_called()
+    cache.get_object.assert_not_called()
+
+    assert client.get("/tts/brief/42").status_code == 503
+    cache.get_object.assert_called_once()
+    legacy = client.get(path)
+    assert legacy.status_code == 200
+    assert legacy.json() == {
+        **text.json(), "audio_status": {"available": False, "status": "error"},
+    }
+    assert cache.get_object.call_count == 2
+
+
+def test_r2_client_has_bounded_socket_timeouts_and_no_retries(monkeypatch):
+    factory = Mock()
+    monkeypatch.setattr("boto3.client", factory)
+    brief_audio._object_client()
+    options = factory.call_args.kwargs
+    assert options["service_name"] == "s3"
+    config = options["config"]
+    assert config.connect_timeout == 2
+    assert config.read_timeout == 3
+    assert config.retries == {"mode": "standard", "total_max_attempts": 1}
