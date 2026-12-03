@@ -52,11 +52,25 @@ def _clean_tts_text(text: str) -> str:
     return cleaned.strip()
 
 
+def _live_tts_opted_in() -> bool:
+    return _env("MISTRAL_TTS_ENABLED").strip().lower() in {"1", "true", "yes"}
+
+
+def live_tts_state() -> str:
+    if not _live_tts_opted_in():
+        return "disabled"
+    return "ready" if _mistral_api_key() else "not_configured"
+
+
 def tts_status() -> Dict[str, object]:
+    state = live_tts_state()
     response_format = _response_format()
     return {
         "provider": "mistral",
-        "enabled": bool(_mistral_api_key()),
+        "enabled": state == "ready",
+        "opted_in": state != "disabled",
+        "configured": bool(_mistral_api_key()),
+        "state": state,
         "model": _env("MISTRAL_TTS_MODEL", MISTRAL_TTS_MODEL),
         "voice_configured": bool(_env("MISTRAL_TTS_VOICE_ID", MISTRAL_TTS_VOICE_ID)),
         "response_format": response_format,
@@ -66,6 +80,9 @@ def tts_status() -> Dict[str, object]:
 
 
 def generate_mistral_speech(text: str) -> Dict[str, object]:
+    if not _live_tts_opted_in():
+        raise TextToSpeechError("Live speech generation is disabled.")
+
     api_key = _mistral_api_key()
     if not api_key:
         raise TextToSpeechError("MISTRAL_API_KEY is not configured.")

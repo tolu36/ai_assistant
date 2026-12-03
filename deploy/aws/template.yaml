@@ -200,7 +200,7 @@ Resources:
           MORNING_BRIEF_TO_EMAIL: !Ref MorningBriefToEmail
           MORNING_BRIEF_SUBJECT_PREFIX: Personal AI Assistant
           MORNING_BRIEF_EMAIL_ENABLED: "false"
-          MORNING_BRIEF_PREGENERATE_AUDIO: "true"
+          MORNING_BRIEF_PREGENERATE_AUDIO: "false"
           BRIEF_AUDIO_RETENTION_DAYS: !Ref BriefAudioRetentionDays
           BRIEF_AUDIO_OBJECT_BUCKET: !Ref CloudflareR2BucketName
           BRIEF_AUDIO_OBJECT_ENDPOINT_URL: !Ref CloudflareR2EndpointUrl
