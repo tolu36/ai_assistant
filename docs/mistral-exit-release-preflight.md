@@ -1,6 +1,55 @@
 # Daily Brief Mistral exit release preflight
 
-**Decision on December 3, 2026 — hold the controlled AWS release.** The combined application passed offline integration and the Python 3.11 Lambda package smoke check. A mocked SSM denial exposed a hosted authentication failure mode that needs lead triage before any release. The final merged main revision, production settings, provider accounts, real notification delivery and Samsung acceptance remain open. This record is for [issue #6](https://github.com/tolu36/ai_assistant/issues/6), following the [lead's approved-head update](https://github.com/tolu36/ai_assistant/issues/6#issuecomment-7392326247).
+**Release HOLD — December 3, 2026.** The approved auth fix is included in the local candidate, and offline integration and deterministic rollback checks passed for the exact tested ZIP. Final merged-head validation, authorized hosted acceptance and private artifact staging remain release gates. [Issue #6](https://github.com/tolu36/ai_assistant/issues/6), [independent #14 review](https://github.com/tolu36/ai_assistant/pull/15#pullrequestreview-6178822559).
+
+## Reviewed local candidate and rollback evidence
+
+| Input | Exact revision |
+| --- | --- |
+| Main base | `7271b70b79ab98c6e819a8bd95582dc1a8675b03` |
+| #9 delivery protection | `ccd92958dcfc1510c61e2521dbef68edc6f591f5` |
+| #10 audio benchmark | `1c22747d5c133154ab9d0f10346ca9d669b851b7` |
+| #11 hosted text | `747bbec2835b12af63e561faaa66616e338b754a` |
+| #12 provider-independent audio | `b31752d903970c6096953f226db79b7bbac4921f` |
+| #14 authentication fix, reviewed PR #15 | `3e8a3a48ec6e21e815b2e2e227965bb65a7c805f` |
+| #13 reconciled documentation input | `a1c3ed934244f61c97d4affe0beadf3f58e13fb7` |
+| Local integration commit and tree | `78a8f9145f27ef0f6b230f08ea4d2880054bf943` · `bec584d23d06ae43c56b29824206a20990afa41a` |
+
+The local merge of the reviewed auth fix completed without conflicts. The two
+documentation overlaps were resolved with the reconciled README and AWS guide
+from #13. They retain #11's provider and retry guidance and #14's hosted token
+requirement. The documentation merge changed only the three documents. All
+integration commits remain local. This evidence addendum has no runtime
+changes.
+
+| Check | Result on the exact candidate |
+| --- | --- |
+| Complete backend | **169 passed** on CPython 3.11.18 with sockets blocked and no provider credentials. One TestClient deprecation warning and three blocked DNS warnings from existing RSS tests. |
+| Complete frontend | **11 passed** on Node v24.22.3. Static JavaScript, test syntax and Git whitespace checks passed. Headless Chromium exercised real synthetic MP3 playback and simulated device speech. |
+| SAM | CLI 1.174.1 passed `sam validate --lint` and `sam build` with the staged wheelhouse, no package index access and no AWS credentials. |
+| Package | **38,604,555 bytes ZIP**, **85,214,648 bytes unpacked**, 5,243 files. ZIP integrity and packaged dependency checks passed. Native binaries referenced glibc symbols through 2.17. |
+| Package smoke | Ran from the extracted ZIP in a network-disabled Python 3.11.18 x86_64 Lambda image with glibc 2.26. Native imports, defensive hosted-auth acceptance, authenticated preference read/write and saved-text/cache reads passed. |
+| Deterministic rollback smoke | With both text selectors on fallback and provider credentials absent, missed preparation saved one recovery brief, sent one mocked push despite cache failure, and suppressed a repeated completed send using receipts. The same history ID opened with auth, and an existing synthetic cached chunk remained readable. |
+| Hosted fallback smoke | Two synthetic provider failures fell back in two attempts inside the same packaged image. |
+
+**Offline-qualified deterministic rollback ZIP SHA-256**
+`bc4cbfda8a8bae948ccd06e733712b887f329f1e643af947949a2e5bfe428ec3`.
+The locally retained ZIP is the same one extracted for the package checks.
+The retained built SAM template SHA-256 is
+`d1975903a3090a68f12c9633fc61c3f0b79ec8a6c0caa8dbef0cdc5e3085f960`.
+The template is a local build input. The immutable hosted artifact reference,
+matching packaged rollback template and production state inventory require a
+separately authorized private handoff.
+
+**Remaining release gates.** Rerun offline acceptance on reviewed merged
+main and qualify the final release artifact. Privately verify the deployed
+artifact and stack inventory, stage and verify the rollback object and
+packaged template, and review the live change set, effective auth/IAM,
+state preservation, schedule and retry configuration. AWS and provider
+account quotas, billing and privacy, live Function URL behavior, physical
+Samsung Chrome/PWA and airplane-mode speech, and a real 9 AM scheduled
+delivery are unverified. Keep the deployment and Mistral retirement on hold
+until those gates and lead authorization are satisfied.
 
 ## Historical preflight before the authentication fix
 
@@ -20,7 +69,7 @@ The earlier provisional #12 revision `c7f4051a34c577305e44d060bad661c0873bcfbc` 
 | Node v24.22.3, complete frontend suite | **11 passed**. Covers cache-to-device handoff, history and notification text during a cache failure, voice selection, chunking and stale playback operations. |
 | JavaScript syntax and Git whitespace | Passed for all tracked static JS and frontend CJS, and for the candidate and working-tree diffs. |
 | Additional synthetic integration smoke | Cloudflare HTTP 503 and Groq HTTP 429 gave two attempts total. Daily note and finance fell back, news kept RSS text, there were zero article downloads or TTS calls, and the scheduled handler sent one mocked push using the saved history ID. A sequential retry returned `already_sent`. Unauthenticated history and preferences returned 401 with the token configured. Authenticated preference and history reads preserved saved content. |
-| Hosted authentication | Release hold pending the independently reviewed authentication fix and offline acceptance. The candidate in this historical table is ineligible for deployment or rollback. [Issue #14](https://github.com/tolu36/ai_assistant/issues/14). |
+| Hosted authentication | This historical candidate predates the independently approved fix and is ineligible for deployment or rollback. [Issue #14](https://github.com/tolu36/ai_assistant/issues/14). |
 | SAM CLI 1.174.1 and Lambda package | `sam validate --lint` and `sam build` succeeded. The representative ZIP measured 39,082,706 bytes (37.27 MiB) and its 5,269 files totaled 85,501,858 bytes (81.54 MiB) uncompressed, below the 50 MiB direct ZIP and 250 MiB uncompressed Lambda limits. Native imports and credential-free recovery passed in the Python 3.11 x86_64 Lambda image with networking disabled. The image reported glibc 2.26, the ELF files required glibc symbols up to 2.17, and the package dependency check passed. |
 | Physical device, live AWS and hosted providers | Pending separate authorization. Provider HTTP and notification results above were simulated. Cache route tests use local and mocked R2 fixtures. |
 
@@ -41,12 +90,15 @@ metadata access and telemetry disabled, the staged wheelhouse, and PyPI
 index access off.
 
 ```bash
+unset MISTRAL_API_KEY CLOUDFLARE_AI_TOKEN CLOUDFLARE_ACCOUNT_ID GROQ_API_KEY
+export PYTHONDONTWRITEBYTECODE=1 AWS_EC2_METADATA_DISABLED=true
 python3.11 -m pytest -q --disable-socket --allow-unix-socket
 node --test tests/frontend/*.test.cjs
 git ls-files -z 'app/static/*.js' 'tests/frontend/*.cjs' | xargs -0 -n 1 node --check
 git diff --check origin/main HEAD
 git diff --check
 
+unset AWS_PROFILE AWS_DEFAULT_PROFILE AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN
 export AWS_CONFIG_FILE=/dev/null AWS_SHARED_CREDENTIALS_FILE=/dev/null
 export AWS_EC2_METADATA_DISABLED=true AWS_DEFAULT_REGION=us-east-2 SAM_CLI_TELEMETRY=0
 export PIP_NO_INDEX=1 PIP_FIND_LINKS="$WHEELHOUSE"
@@ -87,11 +139,11 @@ timestamps or bytecode.
 
 ## Controlled release runbook
 
-**Authorization boundary.** The historical validation does not clear the release gates. Lead review and explicit user authorization are required before reading the live AWS account or provider dashboards, changing secrets or settings, uploading artifacts, creating/executing a change set, making any live provider call, exercising production push, or revoking Mistral. Device acceptance against the live PWA also requires authorization. Use the already deployed stack and existing services. If the prerequisites are missing, stop and bring the decision to the lead.
+**Authorization boundary.** Local validation leaves the hosted release gates open. Lead review and explicit user authorization are required before reading the live AWS account or provider dashboards, changing secrets or settings, uploading artifacts, creating/executing a change set, making any live provider call, exercising production push, or revoking Mistral. Device acceptance against the live PWA also requires authorization. Use the already deployed stack and existing services. If the prerequisites are missing, stop and bring the decision to the lead.
 
 ### 1. Release preparation and secure configuration
 
-1. Resolve the auth gate and repeat offline acceptance on reviewed merged main. Retain the tested ZIP and SHA-256 in the private release record. Qualify and stage the rollback bundle described below before any release. Capture the current deployed identifier for audit and comparison, and record the stack’s nonsecret parameters and resources privately.
+1. Confirm the reviewed auth fix is included and repeat offline acceptance on reviewed merged main. Retain the tested ZIP and SHA-256 in the private release record. Qualify and stage the rollback bundle described below before any release. Capture the current deployed identifier for audit and comparison, and record the stack’s nonsecret parameters and resources privately.
 2. After authorized account access, independently verify the expected account, region and stack. Check the existing artifact bucket, DynamoDB backups and rollback access. Record the existing table/user namespace, history count, synthetic preference marker or other safe continuity check, push subscription, R2 prefix/lifecycle and app token configuration. Preserve the current app token, VAPID keys, storage identities, and schedule configuration. Pick a window away from 08:45–09:00 Toronto time.
 3. Create or update **Standard SecureString** values only under the stack's existing SSM prefix, using authorized console input or the approved secret-store procedure. No value belongs in SAM parameters, CLI arguments, shell history, git or output. For opt-in hosted text the names are `cloudflare_account_id`, `cloudflare_ai_token`, and `groq_api_key`. Use the least-privilege account-scoped tokens. Retain `app_access_token`, `push_vapid_public_key`, `push_vapid_private_key`, `brief_audio_object_access_key_id` and `brief_audio_object_secret_access_key` as applicable. Keep `smtp_password` only where the existing approved manual email path needs it. Retain the previous Mistral secret securely during the observation and rollback window if it remains valid. Confirm its presence alone cannot enable the new deployment.
 4. First deploy with both model selectors `fallback`, task forwarding `false`, server audio disabled and both schedules retained. Compare effective defaults against prior overrides. To enable a hosted stage, require a second approval and set `ModelProvider=cloudflare`, `ModelFallbackProvider=groq` only when both providers are authorized. Keep `HostedTaskText=false` and turn on only the approved brief sections via their switches. Preserve configured non-personalized public feeds and confirm source-processing rights. Existing ticker RSS requests still reach the RSS provider.

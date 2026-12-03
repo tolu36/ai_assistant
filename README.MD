@@ -22,7 +22,7 @@ The current hosted MVP runs on AWS:
 
 Local development still uses SQLite by default, so the app can run without AWS.
 Hosted private API routes require a valid shared `APP_ACCESS_TOKEN`.
-Local development with environment secrets and SQLite can run without a token.
+Local development outside Lambda can run without a token when it uses environment secrets and SQLite.
 
 ## What This Project Solves
 
