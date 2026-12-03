@@ -21,8 +21,8 @@ The current hosted MVP runs on AWS:
 - **Google Calendar is mocked in hosted mode** for now; local Google Calendar support still exists.
 
 Local development still uses SQLite by default, so the app can run without AWS.
-Hosted and local private API routes are protected by a single shared
-`APP_ACCESS_TOKEN` when it is configured.
+Hosted private API routes require a valid shared `APP_ACCESS_TOKEN`.
+Local development with environment secrets and SQLite can run without a token.
 
 ## What This Project Solves
 
@@ -180,7 +180,7 @@ or hosting environment take precedence over `.env`.
 
 - `MODEL_PROVIDER` - `fallback`, `transformers`, `mistral`, or `llama_cpp`
 - `MODEL_FALLBACK_PROVIDER` - fallback after the primary model, usually `transformers`
-- `APP_ACCESS_TOKEN` - optional shared token required for private API routes when set
+- `APP_ACCESS_TOKEN` - shared token required in hosted mode and optional in local development
 - `PUSH_NOTIFICATIONS_ENABLED` - enables Web Push when VAPID keys are configured, defaults to `true`
 - `PUSH_VAPID_PUBLIC_KEY` - public VAPID key for browser push subscription
 - `PUSH_VAPID_PRIVATE_KEY` - private VAPID key used server-side to send Web Push messages
