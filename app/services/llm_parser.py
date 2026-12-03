@@ -8,6 +8,7 @@ from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional
 
 import dateparser
+from app.services import hosted_text
 from config import (
     LLAMA_CPP_MODEL_PATH,
     MISTRAL_API_KEY,
@@ -59,6 +60,8 @@ def _provider_chain() -> List[str]:
 
     providers = [primary]
     fallback = _model_fallback_provider()
+    if primary in hosted_text.MODELS and fallback not in hosted_text.MODELS:
+        return providers  # Hosted mode ends deterministically; never escalate to a paid backend.
     if fallback not in ("fallback", "none", "", primary):
         providers.append(fallback)
     return providers
@@ -354,6 +357,8 @@ def _load_model(provider: Optional[str] = None) -> Any:
 
 def _generate_text(prompt: str, provider: Optional[str] = None) -> str:
     provider = provider or _model_provider()
+    if provider in hosted_text.MODELS:
+        return hosted_text.generate(provider, prompt, _model_max_tokens())
     client = _load_model(provider)
     if client is None:
         raise RuntimeError(f"{provider} backend is not configured or available.")
@@ -436,26 +441,53 @@ def _generate_mistral_text(prompt: str) -> str:
     return content
 
 
-def generate_llm_text(prompt: str) -> str:
-    last_error = None
-    for provider in _provider_chain():
-        try:
-            return _generate_text(prompt, provider)
-        except Exception as exc:
-            last_error = exc
-            LOGGER.warning("LLM provider %s failed, trying next fallback: %s", provider, exc)
+def generate_with_provider(prompt: str, validate=None):
+    with hosted_text.text_run() as run:
+        for provider in _provider_chain():
+            if provider in run.disabled:
+                continue
+            try:
+                result = _generate_text(prompt, provider)
+                if validate is not None:
+                    result = validate(result)
+                return result, provider
+            except (ValueError, TypeError) as exc:
+                if provider in hosted_text.MODELS:
+                    run.disabled.add(provider)
+                LOGGER.warning("Invalid text output from %s (%s)", provider, type(exc).__name__)
+            except Exception as exc:
+                LOGGER.warning("Text provider %s unavailable (%s)", provider, type(exc).__name__)
+    raise RuntimeError("No text provider returned usable output")
 
-    raise RuntimeError(f"No LLM provider succeeded: {last_error}")
+
+def generate_llm_text(prompt: str) -> str:
+    return generate_with_provider(prompt)[0]
+
+
+def uses_hosted_text() -> bool:
+    return any(provider in hosted_text.MODELS for provider in _provider_chain())
 
 
 def _parse_with_model(text: str, provider: str) -> Optional[Dict[str, Any]]:
     try:
         prompt = _PARSE_PROMPT.format(instruction=text)
         raw = _generate_text(prompt, provider)
-        json_text = _extract_json(raw)
+        json_text = raw if provider in hosted_text.MODELS else _extract_json(raw)
         if not json_text:
             return None
         parsed = json.loads(json_text)
+        if provider in hosted_text.MODELS:
+            if not isinstance(parsed, dict) or not isinstance(parsed.get("title"), str) or not parsed["title"].strip():
+                return None
+            for name, maximum in (("duration_minutes", 10080), ("frequency_days_per_week", 7)):
+                value = parsed.get(name)
+                if value is not None and (type(value) is not int or not 1 <= value <= maximum):
+                    return None
+            if parsed.get("description") is not None and not isinstance(parsed["description"], str):
+                return None
+            for name in ("start_datetime", "end_datetime"):
+                if parsed.get(name) is not None:
+                    datetime.fromisoformat(parsed[name].replace("Z", "+00:00"))
         title = parsed.get("title") or text.strip()
         description = parsed.get("description") or text.strip()
         start = _coerce_datetime(parsed.get("start_datetime"))
@@ -470,6 +502,8 @@ def _parse_with_model(text: str, provider: str) -> Optional[Dict[str, Any]]:
         explicit_start = start
         if duration is None and start and end:
             duration = int((end - start).total_seconds() / 60)
+        if provider in hosted_text.MODELS and duration is not None and not 1 <= duration <= 10080:
+            return None
         if duration is None:
             duration = _parse_duration_text(text)
         if start is None and duration is not None:
@@ -490,7 +524,7 @@ def _parse_with_model(text: str, provider: str) -> Optional[Dict[str, Any]]:
             "parser_provider": provider,
         }
     except Exception as exc:
-        LOGGER.warning("LLM parse failed with %s, trying next fallback: %s", provider, exc)
+        LOGGER.warning("Task parser %s failed (%s)", provider, type(exc).__name__)
         return None
 
 
@@ -500,12 +534,17 @@ def parse_task(text: str) -> Dict[str, Any]:
         raise ValueError("Task text is required")
 
     task = None
-    for provider in _provider_chain():
-        task = _parse_with_model(text, provider)
-        if task:
-            break
+    with hosted_text.text_run() as run:
+        for provider in _provider_chain():
+            if provider in hosted_text.MODELS and os.getenv("HOSTED_TASK_TEXT", "false").lower() != "true":
+                continue
+            task = _parse_with_model(text, provider)
+            if task:
+                break
     if not task:
         task = _fallback_parse_task(text)
+    if run.attempts:
+        task["text_usage"] = {"requests": run.attempts, "reported_tokens": run.reported_tokens}
 
     if task["start_datetime"] and task["end_datetime"]:
         if task["start_datetime"] >= task["end_datetime"]:
@@ -519,6 +558,9 @@ def get_llm_status(check: bool = False) -> Dict[str, Any]:
     providers = _provider_chain()
     provider_statuses = []
     for item in providers:
+        if item in hosted_text.MODELS:
+            provider_statuses.append(hosted_text.status(item))
+            continue
         if check:
             _load_model(item)
         provider_statuses.append(
@@ -545,4 +587,7 @@ def get_llm_status(check: bool = False) -> Dict[str, Any]:
         "providers": provider_statuses,
     }
 
+    if provider in hosted_text.MODELS:
+        status.update(provider_statuses[0])
+        status["enabled"] = any(item.get("configured") for item in provider_statuses)
     return status
