@@ -175,10 +175,14 @@ curl.exe "http://127.0.0.1:8000/status"
 
 Key environment variables:
 
+Hosted text is opt-in. Deterministic mode requires no provider account.
+For the Cloudflare Workers AI and Groq chain, see the
+[provider contracts, privacy settings, budgets and activation procedure](docs/hosted-text.md).
+
 Local `.env` files are loaded automatically. Values already set in your shell
 or hosting environment take precedence over `.env`.
 
-- `MODEL_PROVIDER` - `fallback`, `transformers`, `mistral`, or `llama_cpp`
+- `MODEL_PROVIDER` - `fallback`, `cloudflare`, `groq`, `transformers`, `mistral`, or `llama_cpp`
 - `MODEL_FALLBACK_PROVIDER` - fallback after the primary model, usually `transformers`
 - `APP_ACCESS_TOKEN` - optional shared token required for private API routes when set
 - `PUSH_NOTIFICATIONS_ENABLED` - enables Web Push when VAPID keys are configured, defaults to `true`

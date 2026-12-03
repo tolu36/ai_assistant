@@ -159,6 +159,13 @@ curl.exe "$url/status" -H "X-App-Token: $token"
 Then install the PWA from Android Chrome and tap **Enable Notifications** under
 System Status if the phone has not already been subscribed.
 
+### Optional hosted text
+
+The SAM template defaults both text provider parameters to `fallback`.
+Provider activation uses the existing function and SSM prefix. See the
+[hosted text configuration](hosted-text.md) for parameter names, privacy checks
+and the distinction between configuration and observed success.
+
 ### Scheduled delivery and retries
 
 The template schedules preparation for 8:45 AM America/Toronto. It saves the

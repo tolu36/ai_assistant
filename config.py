@@ -202,6 +202,11 @@ PUSH_VAPID_SUBJECT = _env(
 
 MODEL_PROVIDER = os.getenv("MODEL_PROVIDER", "fallback")
 MODEL_FALLBACK_PROVIDER = os.getenv("MODEL_FALLBACK_PROVIDER", "transformers")
+# Load only selected hosted credentials through the existing env/SSM mechanism.
+_text_chain = {MODEL_PROVIDER.lower(), MODEL_FALLBACK_PROVIDER.lower()} if MODEL_PROVIDER != "fallback" else set()
+CLOUDFLARE_ACCOUNT_ID = get_secret_value("CLOUDFLARE_ACCOUNT_ID") if "cloudflare" in _text_chain else ""
+CLOUDFLARE_AI_TOKEN = get_secret_value("CLOUDFLARE_AI_TOKEN") if "cloudflare" in _text_chain else ""
+GROQ_API_KEY = get_secret_value("GROQ_API_KEY") if "groq" in _text_chain else ""
 MODEL_NAME = os.getenv("OPEN_SOURCE_MODEL", "Qwen/Qwen2.5-0.5B-Instruct")
 MODEL_MAX_TOKENS = int(os.getenv("MODEL_MAX_TOKENS", "256"))
 MODEL_TEMPERATURE = float(os.getenv("MODEL_TEMPERATURE", "0.1"))

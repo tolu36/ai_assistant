@@ -426,13 +426,10 @@ def test_generate_morning_brief_uses_finance_watchlist(monkeypatch):
     )
 
 
-def test_finance_feed_urls_include_watchlist_feeds(monkeypatch):
-    monkeypatch.setenv("FINANCE_RSS_FEEDS", "https://example.com/base")
-
-    feeds = brief_generator._finance_feed_urls(["AAPL", "RY.TO"])
+def test_finance_ticker_feed_urls_use_watchlist_tickers():
+    feeds = brief_generator._finance_ticker_feed_urls(["AAPL", "RY.TO"])
 
     assert feeds == [
-        "https://example.com/base",
         "https://finance.yahoo.com/rss/headline?s=AAPL",
         "https://finance.yahoo.com/rss/headline?s=RY.TO",
     ]
