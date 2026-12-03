@@ -12,17 +12,17 @@ The current hosted MVP runs on AWS:
 - **Lambda Function URL** hosts the FastAPI API and browser UI.
 - **DynamoDB** stores preferences, brief history, scheduler proposals, and feedback constraints.
 - **Cloudflare R2** stores generated morning brief MP3 chunks.
-- **EventBridge Scheduler** prepares the brief/audio before 9 AM and invokes the morning notification job at 9 AM America/Toronto.
-- **SSM Parameter Store SecureString** stores hosted secrets such as the SMTP password and Mistral key.
+- **EventBridge Scheduler** prepares the saved text brief before 9 AM and invokes the morning notification job at 9 AM America/Toronto.
+- **SSM Parameter Store SecureString** stores the hosted application token and other configured secrets.
 - **Gmail SMTP** remains available for manual/local email delivery, but hosted scheduled email is disabled.
 - **Web Push** sends the Android PWA notification when the saved brief is ready.
-- **Mistral TTS** generates prebuilt read-aloud MP3s. Mistral-backed summaries
-  and daily notes can be enabled through provider settings.
+- **Text generation** is deterministic by default in the hosted template. Cloudflare Workers AI or Groq can be enabled after approval.
+- **Read aloud** uses saved audio first, then device speech and readable text. Live server synthesis defaults to off.
 - **Google Calendar is mocked in hosted mode** for now; local Google Calendar support still exists.
 
 Local development still uses SQLite by default, so the app can run without AWS.
 Hosted private API routes require a valid shared `APP_ACCESS_TOKEN`.
-Local development with environment secrets and SQLite can run without a token.
+Local development outside Lambda can run without a token when it uses environment secrets and SQLite.
 
 ## What This Project Solves
 
@@ -55,7 +55,7 @@ Local development with environment secrets and SQLite can run without a token.
 | Hosted UI | Provides a browser UI through AWS Lambda Function URL |
 | Morning notification | Sends the daily brief notification at 9 AM using the saved text brief |
 | Phone notifications | Sends an Android PWA Web Push notification when the saved brief is ready |
-| Prebuilt audio | Generates Mistral MP3 chunks before notification time and stores them in Cloudflare R2 |
+| Read aloud | Plays saved audio from R2 or local storage, with device speech for missing tracks |
 | Status endpoint | Reports non-secret runtime configuration and provider health |
 | Source notices | Shows RSS/article/LLM fallback notices when sources are unavailable |
 | Daily note | Uses the configured LLM when available to add a short daily quote and reflection |
@@ -183,21 +183,23 @@ Local `.env` files are loaded automatically. Values already set in your shell
 or hosting environment take precedence over `.env`.
 
 - `MODEL_PROVIDER` - `fallback`, `cloudflare`, `groq`, `transformers`, `mistral`, or `llama_cpp`
-- `MODEL_FALLBACK_PROVIDER` - fallback after the primary model, usually `transformers`
+- `MODEL_FALLBACK_PROVIDER` - secondary selector. Both selectors default to `fallback` in the hosted template. A Cloudflare or Groq primary accepts either the other hosted provider or deterministic fallback.
+- `HOSTED_TASK_TEXT` - defaults to `false`. Turning on hosted brief text leaves task text local unless this flag is also explicitly enabled.
 - `APP_ACCESS_TOKEN` - shared token required in hosted mode and optional in local development
 - `PUSH_NOTIFICATIONS_ENABLED` - enables Web Push when VAPID keys are configured, defaults to `true`
 - `PUSH_VAPID_PUBLIC_KEY` - public VAPID key for browser push subscription
 - `PUSH_VAPID_PRIVATE_KEY` - private VAPID key used server-side to send Web Push messages
 - `PUSH_VAPID_SUBJECT` - VAPID subject, usually `mailto:you@example.com`
 - `NOTIFICATION_DB_PATH` - local SQLite push subscription database, defaults to `data/notifications.db`
-- `MISTRAL_API_KEY` - API key for Mistral LLM and TTS features
+- `MISTRAL_API_KEY` - legacy provider credential. The deterministic hosted configuration, cached playback and device speech work without it.
+- `MISTRAL_TTS_ENABLED` - defaults to `false`. Manual server synthesis requires explicit opt-in and a configured key.
 - `MISTRAL_MODEL` - defaults to `mistral-small-latest`
 - `MISTRAL_TTS_MODEL` - defaults to `voxtral-mini-tts-2603` for high-quality read aloud
 - `MISTRAL_TTS_RESPONSE_FORMAT` - defaults to `mp3`
 - `MISTRAL_TTS_VOICE_ID` - defaults to `gb_oliver_confident`
-- `MORNING_BRIEF_PREGENERATE_AUDIO` - defaults to `true`; saved briefs prebuild section MP3s when Mistral TTS is configured
+- `MORNING_BRIEF_PREGENERATE_AUDIO` - defaults to `false`. Prebuilding also requires live synthesis to be explicitly enabled.
 - `BRIEF_AUDIO_DIR` - local directory for generated brief MP3 chunks, defaults to `data/brief_audio`
-- `BRIEF_AUDIO_RETENTION_DAYS` - defaults to `7`; local cached audio older than this is deleted during audio generation
+- `BRIEF_AUDIO_RETENTION_DAYS` - defaults to `7`; cached audio older than this is eligible for cleanup during brief preparation
 - `BRIEF_AUDIO_OBJECT_BUCKET` - hosted Cloudflare R2 bucket for generated brief audio
 - `BRIEF_AUDIO_OBJECT_PREFIX` - object key prefix for generated brief audio, defaults to `brief-audio`
 - `BRIEF_AUDIO_OBJECT_ENDPOINT_URL` - R2 S3-compatible endpoint, usually `https://<account_id>.r2.cloudflarestorage.com`
@@ -243,7 +245,7 @@ or hosting environment take precedence over `.env`.
 The local email path is implemented in `scripts/send_morning_brief.py`.
 It generates the morning brief, saves it to SQLite history, renders text and
 HTML versions, and sends it through SMTP. In the hosted AWS deployment,
-EventBridge Scheduler prepares the brief/audio before 9 AM and sends the phone
+EventBridge Scheduler prepares the saved text brief before 9 AM and sends the phone
 notification at 9 AM. Hosted scheduled email is disabled unless
 `MORNING_BRIEF_EMAIL_ENABLED=true` is explicitly configured.
 
@@ -269,24 +271,21 @@ permanent HTTPS URL, enter the app access token, open **System Status**, tap
 hosted scheduler sends a notification that opens the saved brief by
 `history_id`, so tapping it should not generate a new brief.
 
-The morning brief also includes read-aloud controls. When `MISTRAL_API_KEY` is
-configured, the browser asks the backend to generate higher-quality Mistral
-Voxtral TTS audio through `/tts/speech`, so the API key is never exposed to the
-browser. If Mistral TTS is unavailable, the UI falls back to browser/device Web
-Speech. You can read all sections or choose Daily Note, News, Sports, or
-Finance, then adjust the speech speed before starting playback.
+For each selected section, Read Aloud tries saved MP3 chunks first and then
+device speech. Voice selection identifies local and network voices where the
+browser exposes them. Automatic selects a local voice, and network voices
+require explicit selection. Brief text stays readable when speech is
+unavailable. This playback flow works with live synthesis disabled and with
+no Mistral credential. Both server synthesis and automatic pre-generation
+default to off. Saved history and notification links display text before
+checking the audio cache. [Samsung Chrome/PWA checklist](docs/audio-playback-acceptance.md).
 
-Saved briefs prebuild section-level MP3 chunks when
-`MORNING_BRIEF_PREGENERATE_AUDIO=true`. The backend can read existing chunks without a live
-provider key. The current frontend checks live TTS availability before trying
-cached audio, so it may use device speech even when cached audio exists.
-[Issue #5 tracks the playback change](https://github.com/tolu36/ai_assistant/issues/5).
 Local development stores MP3s under `BRIEF_AUDIO_DIR` and deletes cached brief
 audio after `BRIEF_AUDIO_RETENTION_DAYS`. Hosted AWS deployments store generated
 audio in Cloudflare R2 through its S3-compatible API when
 `BRIEF_AUDIO_OBJECT_BUCKET` and `BRIEF_AUDIO_OBJECT_ENDPOINT_URL` are configured.
 The app deletes object-storage audio older than `BRIEF_AUDIO_RETENTION_DAYS`
-during audio generation. Also set a matching 7-day R2 lifecycle rule for the
+during brief preparation. Also set a matching 7-day R2 lifecycle rule for the
 `BRIEF_AUDIO_OBJECT_PREFIX` prefix in the Cloudflare dashboard.
 
 Use `--dry-run` first. That command does not send email:
@@ -375,20 +374,15 @@ storing it.
 
 The active hosted deployment uses AWS serverless. It runs the app with Lambda
 Function URLs, DynamoDB, EventBridge Scheduler, SSM Parameter Store,
-Cloudflare R2, Web Push, and Mistral. Gmail SMTP remains available for manual
-email use. Setup details are in `docs/aws-always-free-serverless.md`.
+Cloudflare R2 and Web Push. Gmail SMTP remains available for manual
+email use. See the [AWS operations guide](docs/aws-always-free-serverless.md)
+and [release preflight and rollback](docs/mistral-exit-release-preflight.md)
+for the approval gates.
 
-After code changes, rebuild and redeploy from WSL in the repository root:
-
-```bash
-sam build --template-file deploy/aws/template.yaml
-python3 scripts/deploy_aws_app.py
-```
-
-The deploy helper reads non-secret deployment settings from `.env`, including
-the R2 bucket, Web Push subject, schedule expressions, finance/sports
-preferences, and provider flags. Update `.env` and rerun the helper when those
-hosted settings change.
+For this release, use the guarded [change-set workflow](docs/mistral-exit-release-preflight.md#3-review-and-apply-a-change-set).
+After separate authorization, bind the change set to the exact tested ZIP and
+preserve the existing nonsecret stack settings. The legacy automatic deploy
+helper is outside this release procedure.
 
 Secrets are not passed in deploy commands. Hosted secrets live in SSM Parameter
 Store under the configured `SSM_PARAMETER_PREFIX`.
