@@ -1,6 +1,6 @@
 # Kokoro-82M feasibility for Daily Brief
 
-**No-go on the current 512 MiB / 300-second Lambda.** Keep browser/device speech as the Mistral-independent audio path. Kokoro synthesizes locally from pinned weights, including British English, so it can avoid a TTS API subscription or an always-running service. This build requires a different packaging/runtime path and exceeds the current memory allocation in local testing. A Lambda container would solve the packaging problem alone. The existing fallback is the smaller change for one user.
+**No-go on the current 512 MiB / 300-second Lambda.** Keep browser/device speech as the Mistral-independent audio path. Kokoro synthesizes locally from pinned weights, including British English, so it can avoid a TTS API subscription or an always-running service. This build requires a different packaging/runtime path and exceeds the current memory allocation in local testing. A Lambda container would solve the packaging problem alone. The existing fallback is the smaller change for one user. The Piper spot check below is a viable follow-up if cached neural speech is essential.
 
 ## Application baseline
 
@@ -18,10 +18,18 @@ The standalone runs used an AMD EPYC 9V74 x86_64 Cloud host, Debian glibc 2.41 a
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | 2,936 characters | cold | 330.11 s | 329.33 s | 1,082.37 MiB | 199.07 s | 9,555,180 | 1.654 |
 | 2,936 characters | warm 1 | 269.42 s | 269.38 s | 1,230.62 MiB | 199.07 s | 9,555,180 | 1.353 |
+| 2,936 characters | warm 2 | 265.89 s | 265.85 s | 1,230.62 MiB | 199.07 s | 9,555,180 | 1.336 |
+| 9,990 characters | cold | 954.21 s | 953.01 s | 1,101.67 MiB | 661.27 s | 31,740,844 | 1.441 |
 | 9,990 characters | cold, deadline checkpoint | in progress at 307 s | — | ≥1,067.05 MiB | 161.96 s partial | 7,773,996 partial | — |
 | 20,059 characters | cold, deadline checkpoint | in progress at 307 s | — | ≥1,066.09 MiB | 161.96 s partial | 7,773,996 partial | — |
 
-The 307-second checkpoints were observed with `ps` from process launch and `stat` on the incomplete files. Duration at the checkpoint is the number of bytes beyond the 44-byte WAV header divided by 48,000 bytes/s. The files were still being written and the reported RSS is the sampled resident memory, a lower bound for each run's high-water mark. Exact completion metrics for the long cases are pending. The long fixtures share the same opening paragraphs, so equal partial output sizes at this checkpoint are expected. The short brief's cold init took 0.74 s, including 0.23 s for imports and 0.51 s for session/voice setup. An offline FFmpeg 7.1.5 encode at 48 kb/s produced a 1,195,004-byte MP3 for its cold WAV. See [3k raw data](evidence/3k.jsonl), [10k raw data](evidence/10k.jsonl) and [20k raw data](evidence/20k.jsonl).
+The 307-second checkpoints were observed with `ps` from process launch and `stat` on the incomplete files. Duration at the checkpoint is the number of bytes beyond the 44-byte WAV header divided by 48,000 bytes/s. The files were still being written and the reported RSS is the sampled resident memory, a lower bound for each run's high-water mark. The 10k warm pass and 20k cold pass were incomplete when the monitoring session was interrupted. The 20k process was still in its cold pass at 1,239 seconds since launch, with 41,238,348 bytes of incomplete PCM WAV (about 859 seconds of audio). A warm pass could not be measured for the 20k case. The long fixtures share the same opening paragraphs, so equal partial output sizes at this checkpoint are expected. The three short-brief WAVs were byte-identical. The short brief's cold init took 0.74 s, including 0.23 s for imports and 0.51 s for session/voice setup. Offline FFmpeg 7.1.5 encoding at 48 kb/s produced a 1,195,004-byte MP3 for the 3k cold WAV and a 3,968,156-byte MP3 for the 10k cold WAV. See [3k raw data](evidence/3k.jsonl), [10k raw data](evidence/10k.jsonl) and [20k raw data](evidence/20k.jsonl).
+
+### Newer ONNX Runtime spot check
+
+A separate pinned environment with ONNX Runtime 1.32.0 kept the same Kokoro wrapper, NumPy and eSpeak versions. With the original INT8 export, the 495-character voice fixture took **28.13 s** cold at **614.49 MiB RSS** and the 2,936-character brief took **123.77 s** cold at **1,094.07 MiB RSS**. The latter produced 199.30 seconds of audio at inference RTF 0.618. It was faster than the primary stack while still exceeding 512 MiB. The package with the original assets was **278,271,750 B (265.4 MiB)** unpacked, above the ZIP limit before application dependencies. The new wheel also requires at least glibc 2.28.
+
+The publisher's larger INT8 export from `model-files-v1.1` failed session creation on ONNX Runtime 1.23.2 because the CPU provider lacked the graph's `ConvInteger` implementation. With ONNX Runtime 1.32.0, that export completed the same 495-character fixture in **111.86 s** cold at **642.06 MiB RSS**. These spot checks do not establish a performance ranking across machines or voices. [New runtime and original model](evidence/ort-1.32-3k.jsonl), [short voice measurement](evidence/ort-1.32-voice.jsonl), [new runtime and newer export](evidence/ort-1.32-new-export-voice.jsonl), [ONNX Runtime 1.32.0 wheels](https://pypi.org/project/onnxruntime/1.32.0/#files).
 
 ## Lambda fit
 
@@ -59,9 +67,20 @@ The eSpeak NG frontend produced phonemes in both dialects for the sample's dates
 | --- | --- |
 | Existing Android/browser speech | Runs on demand from the readable brief with no app-funded TTS call or server compute. The JS sets rate and pitch and leaves voice choice to the platform default. Quality, accent, offline support and long-section behaviour vary with the actual browser/engine. A local voice is identifiable via Web Speech `SpeechSynthesisVoice.localService` or Android `Voice.isNetworkConnectionRequired()`. Verify the selected voice in airplane mode on the user's device before relying on offline use, and check long-section continuation and pause/resume. This API plays speech directly and exposes no encoded file for the app's cache. |
 | Kokoro ONNX | Uses a fixed, portable selection of neural voices and can prebuild cached files. The tested stack has the resource and packaging penalties above and needs human voice acceptance. |
-| Piper as a secondary candidate | If consistent cached neural speech is essential, benchmark one small Piper ONNX voice, such as British English `en_GB-alba-medium` (CC BY 4.0 according to Piper's current licensing guide) with its matching config and attribution. The voice file is 63,221,984 bytes and requires Piper 1.5 or later. The current engine is GPL-3.0-or-later, with per-voice terms. It runs locally on CPU without a service. Its runtime fit and voice quality still need the same fixture and AL2023 checks. |
+| Piper as a secondary candidate | If consistent cached neural speech is essential, Piper with British English `en_GB-alba-medium` is a practical engine to evaluate next. The local spot check below completed the longest fixture in 113 seconds and used 440 MiB RSS. The engine is GPL-3.0-or-later, with per-voice terms. The Alba dataset's listed license is CC BY 4.0. Retain source attribution and review model terms before redistribution. The full app, Lambda runtime and target-device voice quality remain to be validated. |
 
 [current browser implementation](https://github.com/tolu36/ai_assistant/blob/7271b70b79ab98c6e819a8bd95582dc1a8675b03/app/static/app.js#L486-L516), [Web Speech voice locality](https://developer.mozilla.org/en-US/docs/Web/API/SpeechSynthesisVoice/localService), [Android embedded voices](https://developer.android.com/reference/android/speech/tts/TextToSpeech.Engine), [Piper](https://github.com/OHF-Voice/piper1-gpl), [Piper voice licensing guide](https://github.com/OHF-Voice/piper1-gpl/blob/main/docs/COMMERCIAL_USE.md), [Alba model card and artifacts](https://huggingface.co/rhasspy/piper-voices/tree/main/en/en_GB/alba/medium).
+
+### Piper spot check
+
+Piper 1.8.0 used the same host, Python, NumPy and ONNX Runtime versions, a separate virtual environment, and one CPU thread. A fresh `PiperVoice` used `InferenceSession(..., providers=["CPUExecutionProvider"])` with one intra-op and one inter-op thread, parsed its voice config with `PiperConfig.from_dict`, and called `synthesize_wav` on each whole fixture at default voice settings. Piper uses a different model, voice and segmentation from the Kokoro runs.
+
+| Synthetic brief | Cold total | Synthesis and WAV write | Peak RSS | PCM duration | WAV bytes | RTF including WAV write |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 2,936 characters | 19.29 s | 18.48 s | 403.20 MiB | 188.30 s | 8,304,172 | 0.098 |
+| 20,059 characters | 112.75 s | 112.10 s | 439.83 MiB | 1,237.50 s | 54,573,612 | 0.091 |
+
+The clean Piper runtime, voice and config total **248,158,065 B (236.7 MiB)** unpacked without the application. That leaves about 13.3 MiB under the ZIP cap. The tested Piper build shares Kokoro's incompatible ONNX Runtime wheel on Python 3.11/AL2. The 20k run also leaves only about 72 MiB process-memory headroom before app and runtime overhead at 512 MiB, and it ran on a full logical CPU. This is evidence for a faster alternative, with deployment fit still open. [Piper evidence and asset hashes](evidence/piper.jsonl), [pinned Alba voice and configuration](https://huggingface.co/rhasspy/piper-voices/tree/9642c3d66c983be64ac78d7c95eaa30aee17f638/en/en_GB/alba/medium).
 
 ## Cost at one brief per day
 
