@@ -11,7 +11,7 @@ from app.services.brief_history import (
     list_morning_briefs,
     save_morning_brief,
 )
-from app.services.tts import tts_status
+from app.services.tts import live_tts_state
 
 router = APIRouter()
 
@@ -21,10 +21,8 @@ def queue_brief_audio_generation(
     history_id: int | str,
     background_tasks: BackgroundTasks,
 ) -> dict:
-    if not prebuild_audio_enabled():
-        return {"available": False, "status": "disabled"}
-    if not tts_status()["enabled"]:
-        return {"available": False, "status": "not_configured"}
+    if not prebuild_audio_enabled() or live_tts_state() != "ready":
+        return {"available": False, "status": "missing"}
 
     background_tasks.add_task(ensure_brief_audio, brief, history_id)
     return {"available": False, "status": "generating"}
@@ -47,7 +45,7 @@ def get_morning_brief(
                 background_tasks,
             )
         else:
-            brief["audio_status"] = {"available": False, "status": "disabled"}
+            brief["audio_status"] = {"available": False, "status": "missing"}
     return brief
 
 

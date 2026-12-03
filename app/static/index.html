@@ -45,6 +45,11 @@
           <input id="read-rate" type="range" min="0.75" max="1.5" step="0.05" value="1">
           <span id="read-rate-value">1.00x</span>
         </label>
+        <label class="compact-control">
+          Device voice
+          <select id="read-voice" aria-describedby="read-availability"></select>
+        </label>
+        <div id="read-availability" class="read-status"></div>
         <div id="read-status" class="read-status" aria-live="polite"></div>
       </div>
       <div id="brief" class="brief"></div>
@@ -125,6 +130,6 @@
     </details>
   </main>
 
-  <script src="/static/app.js?v=prod-20260514-2"></script>
+  <script src="/static/app.js?v=audio-20261203"></script>
 </body>
 </html>

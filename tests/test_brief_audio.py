@@ -2,7 +2,16 @@ import json
 import shutil
 import uuid
 from datetime import datetime, timedelta, timezone
+from io import BytesIO
 from pathlib import Path
+from unittest.mock import Mock
+
+import pytest
+from botocore.exceptions import ClientError
+from fastapi.testclient import TestClient
+
+from app.main import app
+from app.services import tts
 
 from app.services import brief_audio
 
@@ -47,6 +56,7 @@ def test_generate_brief_audio_writes_section_manifest(monkeypatch):
 
     monkeypatch.setenv("BRIEF_AUDIO_DIR", str(audio_root))
     monkeypatch.setenv("BRIEF_AUDIO_OBJECT_BUCKET", "")
+    monkeypatch.setenv("MISTRAL_TTS_ENABLED", "true")
     monkeypatch.setenv("MISTRAL_API_KEY", "test-key")
     monkeypatch.setattr(brief_audio, "generate_mistral_speech", fake_generate_speech)
 
@@ -66,13 +76,14 @@ def test_generate_brief_audio_writes_section_manifest(monkeypatch):
         shutil.rmtree(audio_root, ignore_errors=True)
 
 
-def test_ensure_brief_audio_skips_when_disabled(monkeypatch):
+def test_ensure_brief_audio_skips_when_disabled(monkeypatch, tmp_path):
+    monkeypatch.setenv("BRIEF_AUDIO_DIR", str(tmp_path))
     monkeypatch.setenv("MORNING_BRIEF_PREGENERATE_AUDIO", "false")
     monkeypatch.setenv("BRIEF_AUDIO_OBJECT_BUCKET", "")
 
     result = brief_audio.ensure_brief_audio(_sample_brief(), "brief-1")
 
-    assert result == {"available": False, "status": "disabled"}
+    assert result == {"available": False, "status": "missing"}
 
 
 def test_cleanup_expired_brief_audio_removes_old_directories(monkeypatch):
@@ -124,11 +135,14 @@ def test_generate_brief_audio_can_use_object_storage(monkeypatch):
             }
 
         def get_object(self, Bucket, Key):
+            if (Bucket, Key) not in objects:
+                raise ClientError({"Error": {"Code": "NoSuchKey"}}, "GetObject")
             item = objects[(Bucket, Key)]
             return {"Body": FakeBody(item["body"])}
 
     monkeypatch.setenv("BRIEF_AUDIO_OBJECT_BUCKET", "audio-bucket")
     monkeypatch.setenv("BRIEF_AUDIO_OBJECT_PREFIX", "brief-audio")
+    monkeypatch.setenv("MISTRAL_TTS_ENABLED", "true")
     monkeypatch.setenv("MISTRAL_API_KEY", "test-key")
     monkeypatch.setattr(brief_audio, "_object_client", lambda: FakeObjectClient())
     monkeypatch.setattr(
@@ -197,8 +211,6 @@ def test_object_endpoint_url_ignores_bucket_path(monkeypatch):
 
 
 def test_existing_manifest_is_available_without_credentials(monkeypatch, tmp_path):
-    from app.services import tts
-
     monkeypatch.delenv("MISTRAL_API_KEY", raising=False)
     monkeypatch.setattr(tts, "MISTRAL_API_KEY", "")
     monkeypatch.setenv("BRIEF_AUDIO_OBJECT_BUCKET", "")
@@ -212,3 +224,119 @@ def test_existing_manifest_is_available_without_credentials(monkeypatch, tmp_pat
     assert brief_audio.ensure_brief_audio({}, "prepared")["available"]
     assert brief_audio.generate_brief_audio({}, "prepared") == manifest
     assert brief_audio.get_brief_audio_chunk("prepared", "news", 1)["path"].read_bytes() == b"cached"
+
+@pytest.mark.parametrize("object_storage", [False, True])
+def test_legacy_cache_reads_with_no_live_credentials(monkeypatch, tmp_path, object_storage):
+    monkeypatch.delenv("MISTRAL_TTS_ENABLED", raising=False)
+    monkeypatch.delenv("MISTRAL_API_KEY", raising=False)
+    monkeypatch.setattr(tts, "MISTRAL_API_KEY", "")
+    monkeypatch.setenv("BRIEF_AUDIO_DIR", str(tmp_path))
+    monkeypatch.setenv("BRIEF_AUDIO_OBJECT_BUCKET", "synthetic" if object_storage else "")
+    monkeypatch.setenv("BRIEF_AUDIO_OBJECT_PREFIX", "brief-audio")
+    manifest = {
+        "provider": "mistral",
+        "tracks": {"news": {"chunks": [{"index": 1, "filename": "news-001.mp3"}]}},
+    }
+    files = {"manifest.json": json.dumps(manifest).encode(), "news-001.mp3": b"synthetic audio"}
+    if object_storage:
+        def get_object(Bucket, Key):
+            assert Bucket == "synthetic"
+            folder, filename = Key.rsplit("/", 1)
+            assert folder == "brief-audio/42"
+            return {"Body": BytesIO(files[filename])}
+
+        monkeypatch.setattr(brief_audio, "_object_client", lambda: Mock(get_object=get_object))
+    else:
+        directory = tmp_path / "42"
+        directory.mkdir()
+        for filename, content in files.items():
+            (directory / filename).write_bytes(content)
+    monkeypatch.setattr("app.routes.tts.get_saved_morning_brief", lambda id: {"brief": {}})
+    provider = Mock(side_effect=AssertionError("Unexpected provider call"))
+    monkeypatch.setattr(tts.httpx, "Client", provider)
+    monkeypatch.setenv("APP_ACCESS_TOKEN", "synthetic-app-token")
+    client = TestClient(app)
+    assert client.get("/tts/brief/42").status_code == 401
+    assert client.get("/tts/brief/42/news/1").status_code == 401
+    client.headers["X-App-Token"] = "synthetic-app-token"
+
+    for response in (client.get("/tts/brief/42"), client.post("/tts/brief/42")):
+        assert response.status_code == 200
+        url = response.json()["tracks"]["news"]["chunks"][0]["url"]
+        assert url == "/tts/brief/42/news/1"
+        chunk = client.get(url)
+        assert chunk.status_code == 200
+        assert chunk.headers["content-type"] == "audio/mpeg"
+        assert chunk.content == files["news-001.mp3"]
+    provider.assert_not_called()
+
+
+@pytest.mark.parametrize(("opt_in", "prebuild", "key"), [
+    (None, None, "synthetic-key"),
+    (None, "true", "synthetic-key"),
+    ("true", "true", ""),
+    ("true", None, "synthetic-key"),
+])
+def test_brief_prebuild_does_not_generate_without_both_opt_ins(
+    monkeypatch, tmp_path, opt_in, prebuild, key,
+):
+    from fastapi import BackgroundTasks
+    from app.routes import brief
+
+    monkeypatch.setenv("BRIEF_AUDIO_DIR", str(tmp_path))
+    monkeypatch.setenv("BRIEF_AUDIO_OBJECT_BUCKET", "")
+    monkeypatch.setattr(tts, "MISTRAL_API_KEY", "")
+    monkeypatch.setenv("MISTRAL_API_KEY", key)
+    for flag, value in [
+        ("MISTRAL_TTS_ENABLED", opt_in),
+        ("MORNING_BRIEF_PREGENERATE_AUDIO", prebuild),
+    ]:
+        monkeypatch.delenv(flag, raising=False)
+        if value:
+            monkeypatch.setenv(flag, value)
+    read_text = _sample_brief()
+    provider = Mock(side_effect=AssertionError("Unexpected provider call"))
+    monkeypatch.setattr(brief_audio, "generate_mistral_speech", provider)
+
+    tasks = BackgroundTasks()
+    assert brief.queue_brief_audio_generation(read_text, 42, tasks)["status"] == "missing"
+    assert not tasks.tasks
+    assert brief_audio.ensure_brief_audio(read_text, 42)["status"] == "missing"
+
+    monkeypatch.setattr("app.routes.tts.get_saved_morning_brief", lambda id: {"brief": read_text})
+    if not opt_in or not key:
+        assert TestClient(app).post("/tts/brief/42").status_code == 503
+    provider.assert_not_called()
+
+
+def test_disabled_synthesis_still_expires_old_audio(monkeypatch, tmp_path):
+    monkeypatch.setenv("BRIEF_AUDIO_DIR", str(tmp_path))
+    monkeypatch.setenv("BRIEF_AUDIO_OBJECT_BUCKET", "")
+    monkeypatch.delenv("MISTRAL_TTS_ENABLED", raising=False)
+    directory = tmp_path / "old"
+    directory.mkdir()
+    (directory / "manifest.json").write_text(json.dumps({
+        "created_at": (datetime.now(timezone.utc) - timedelta(days=8)).isoformat(),
+        "tracks": {},
+    }))
+
+    assert brief_audio.ensure_brief_audio({}, "new")["status"] == "missing"
+    assert not directory.exists()
+
+
+def test_corrupt_audio_index_reports_cache_error_without_breaking_history(monkeypatch, tmp_path):
+    monkeypatch.setenv("BRIEF_AUDIO_DIR", str(tmp_path))
+    monkeypatch.setenv("BRIEF_AUDIO_OBJECT_BUCKET", "")
+    directory = tmp_path / "42"
+    directory.mkdir()
+    directory.joinpath("manifest.json").write_text('{"tracks":{"news":{"chunks":[{}]}}}')
+    monkeypatch.setattr("app.routes.brief.get_saved_morning_brief", lambda id: {
+        "id": id, "brief": {"news": ["Readable synthetic text."]},
+    })
+    client = TestClient(app)
+
+    assert client.get("/tts/brief/42").status_code == 503
+    saved = client.get("/brief/history/42")
+    assert saved.status_code == 200
+    assert saved.json()["audio_status"] == {"available": False, "status": "error"}
+    assert saved.json()["brief"]["news"] == ["Readable synthetic text."]

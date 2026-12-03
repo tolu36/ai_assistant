@@ -8,7 +8,12 @@ from pathlib import Path
 from typing import Any, Dict, List
 from urllib.parse import urlsplit, urlunsplit
 
-from app.services.tts import TextToSpeechError, generate_mistral_speech, tts_status
+from app.services.tts import (
+    TextToSpeechError,
+    generate_mistral_speech,
+    live_tts_state,
+    tts_status,
+)
 from config import (
     BRIEF_AUDIO_DIR,
     BRIEF_AUDIO_OBJECT_ACCESS_KEY_ID,
@@ -165,9 +170,10 @@ def _brief_audio_created_at(path: Path) -> datetime:
     if manifest_path.exists():
         try:
             manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-            created_at = _parse_created_at(manifest.get("created_at"))
-            if created_at:
-                return created_at
+            if isinstance(manifest, dict):
+                created_at = _parse_created_at(manifest.get("created_at"))
+                if created_at:
+                    return created_at
         except (OSError, json.JSONDecodeError):
             pass
     return datetime.fromtimestamp(path.stat().st_mtime, timezone.utc)
@@ -380,6 +386,28 @@ def split_speech_text(text: str, max_chars: int | None = None) -> List[str]:
     return chunks
 
 
+def _missing_object(error: Exception) -> bool:
+    response = getattr(error, "response", {})
+    return isinstance(response, dict) and response.get("Error", {}).get("Code") in (
+        "NoSuchKey", "404", "NotFound"
+    )
+
+
+def _decode_manifest(payload: bytes) -> Dict[str, Any]:
+    manifest = json.loads(payload)
+    tracks = manifest.get("tracks", {}) if isinstance(manifest, dict) else None
+    if not isinstance(tracks, dict):
+        raise ValueError("Invalid cached audio manifest.")
+    for track in tracks.values():
+        chunks = track.get("chunks", []) if isinstance(track, dict) else None
+        if not isinstance(chunks, list) or any(
+            not isinstance(chunk, dict) or not str(chunk.get("index", "")).isdecimal()
+            for chunk in chunks
+        ):
+            raise ValueError("Invalid cached audio track.")
+    return manifest
+
+
 def load_brief_audio_manifest(brief_id: int | str) -> Dict[str, Any] | None:
     if _use_object_storage():
         try:
@@ -387,21 +415,19 @@ def load_brief_audio_manifest(brief_id: int | str) -> Dict[str, Any] | None:
                 Bucket=_object_bucket(),
                 Key=_object_key(brief_id, "manifest.json"),
             )
-            return json.loads(response["Body"].read().decode("utf-8"))
+            return _decode_manifest(response["Body"].read())
         except Exception as exc:
-            response = getattr(exc, "response", {})
-            error_code = ""
-            if isinstance(response, dict):
-                error_code = response.get("Error", {}).get("Code", "")
-            if error_code in ("NoSuchKey", "404", "NotFound"):
+            if _missing_object(exc):
                 return None
-            LOGGER.warning("Could not load brief audio manifest (%s)", type(exc).__name__)
-            return None
+            raise BriefAudioError("Could not read cached audio.") from exc
 
     path = _manifest_path(brief_id)
-    if not path.exists():
+    try:
+        return _decode_manifest(path.read_bytes())
+    except FileNotFoundError:
         return None
-    return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise BriefAudioError("Could not read cached audio.") from exc
 
 
 def get_brief_audio_chunk(
@@ -428,8 +454,9 @@ def get_brief_audio_chunk(
                         "metadata": chunk,
                     }
                 except Exception as exc:
-                    LOGGER.warning("Could not load brief audio chunk from object storage: %s", exc)
-                    return None
+                    if _missing_object(exc):
+                        return None
+                    raise BriefAudioError("Could not read cached audio.") from exc
 
             path = _brief_dir(brief_id) / str(chunk.get("filename", ""))
             if path.exists() and path.is_file():
@@ -447,10 +474,13 @@ def generate_brief_audio(
         if existing:
             return existing
 
-    status = tts_status()
-    if not status["enabled"]:
-        raise BriefAudioError("Mistral API key is not configured.")
+    state = live_tts_state()
+    if state == "disabled":
+        raise BriefAudioError("Live speech generation is disabled.")
+    if state != "ready":
+        raise BriefAudioError("Live speech generation is not configured.")
 
+    status = tts_status()
     brief_dir = _brief_dir(brief_id)
     if not _use_object_storage():
         brief_dir.mkdir(parents=True, exist_ok=True)
@@ -534,14 +564,9 @@ def ensure_brief_audio(
     overwrite: bool = False,
 ) -> Dict[str, Any]:
     try:
-        if not prebuild_audio_enabled() or not tts_status()["enabled"]:
-            cached = brief_audio_status(brief_id)
-            if cached["available"]:
-                return cached
-            status = "not_configured" if prebuild_audio_enabled() else "disabled"
-            return {"available": False, "status": status}
-
         cleanup_expired_brief_audio()
+        if not prebuild_audio_enabled() or live_tts_state() != "ready":
+            return brief_audio_status(brief_id)
         manifest = generate_brief_audio(brief, brief_id, overwrite=overwrite)
     except Exception as exc:
         LOGGER.warning("Could not prebuild morning brief audio (%s)", type(exc).__name__)
@@ -551,7 +576,11 @@ def ensure_brief_audio(
 
 
 def brief_audio_status(brief_id: int | str) -> Dict[str, Any]:
-    manifest = load_brief_audio_manifest(brief_id)
+    try:
+        manifest = load_brief_audio_manifest(brief_id)
+    except BriefAudioError as exc:
+        LOGGER.warning("%s", exc)
+        return {"available": False, "status": "error"}
     if not manifest:
         return {"available": False, "status": "missing"}
     tracks = manifest.get("tracks") or {}

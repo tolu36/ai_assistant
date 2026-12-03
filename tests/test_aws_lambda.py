@@ -7,6 +7,7 @@ from zoneinfo import ZoneInfo
 import httpx
 import pytest
 import pywebpush
+from botocore.exceptions import ClientError
 from requests.exceptions import ConnectionError, Timeout
 
 from app.services import brief_audio, brief_generator, push_notifications, tts
@@ -101,6 +102,7 @@ def test_preparation_audio_failure_still_delivers_saved_text(monkeypatch, failur
     generate = Mock(return_value={"date": day, "news": ["Synthetic story"]})
     monkeypatch.setattr(aws_lambda, "generate_morning_brief", generate)
     monkeypatch.setenv("MORNING_BRIEF_PREGENERATE_AUDIO", str(failure != "disabled"))
+    monkeypatch.setenv("MISTRAL_TTS_ENABLED", "true")
     monkeypatch.setattr(tts, "MISTRAL_API_KEY", "")
     monkeypatch.setenv("MISTRAL_API_KEY", "" if failure == "missing_key" else "test")
     response = httpx.Response(402, request=httpx.Request("POST", "https://example.invalid"))
@@ -116,7 +118,7 @@ def test_preparation_audio_failure_still_delivers_saved_text(monkeypatch, failur
     if failure.startswith("r2_"):
         client = Mock()
         client.list_objects_v2.return_value = {}
-        client.get_object.side_effect = OSError()
+        client.get_object.side_effect = ClientError({"Error": {"Code": "NoSuchKey"}}, "GetObject")
         client.put_object.side_effect = OSError()
         if failure == "r2_cleanup":
             client.list_objects_v2.side_effect = OSError()

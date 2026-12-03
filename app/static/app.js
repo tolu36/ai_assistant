@@ -10,17 +10,6 @@ const joinList = (items) => (items || []).join(", ");
 const tokenStorageKey = "personal_ai_assistant_app_token";
 let activeProposalId = null;
 let latestBriefData = null;
-let currentUtterance = null;
-let currentAudio = null;
-let currentAudioUrl = null;
-let currentAudioController = null;
-let currentAudioChunks = [];
-let currentAudioIndex = 0;
-let currentAudioQueue = [];
-let currentAudioQueueIndex = 0;
-let currentSpeechText = "";
-let ttsAudioEnabled = false;
-let latestBriefAudioManifest = null;
 let serviceWorkerRegistration = null;
 
 function withAuthHeaders(headers = {}) {
@@ -51,7 +40,7 @@ async function apiFetch(url, options = {}) {
       ...options,
       headers: withAuthHeaders(options.headers || {}),
     });
-    if (response.status !== 401) {
+    if (response.status !== 401 || options.signal?.aborted) {
       return response;
     }
 
@@ -64,6 +53,7 @@ async function apiFetch(url, options = {}) {
       headers: withAuthHeaders(options.headers || {}),
     });
   } catch (error) {
+    if (options.signal?.aborted) throw error;
     throw new Error(
       "Could not reach the app server. Refresh the page; if this persists, check the hosted app URL.",
     );
@@ -228,14 +218,10 @@ function updateReadButtons(state = "idle") {
   const play = byId("read-play");
   const pause = byId("read-pause");
   const stop = byId("read-stop");
-  play.disabled = state === "loading" || state === "speaking";
+  play.disabled = state !== "idle";
   pause.disabled = state === "idle" || state === "loading";
   stop.disabled = state === "idle";
   pause.textContent = state === "paused" ? "Resume" : "Pause";
-}
-
-function readAloudIsIdle() {
-  return !currentAudio && !currentUtterance && !currentAudioController;
 }
 
 function cleanSpeechText(value) {
@@ -370,399 +356,405 @@ function buildBriefSpeechText(data, section) {
     .join(" ");
 }
 
-function updateReadRateLabel() {
-  const rate = Number.parseFloat(byId("read-rate").value || "1");
-  byId("read-rate-value").textContent = `${rate.toFixed(2)}x`;
-  if (currentAudio) {
-    currentAudio.playbackRate = rate;
-  }
+const readSections = ["daily_quote", "news", "sports", "finance"];
+const readVoiceStorageKey = "personal_ai_assistant_read_voice";
+let readSession = null;
+let readCache = null;
+let readVoices = [];
+
+function readRate() {
+  return Number(byId("read-rate").value) || 1;
 }
 
-function splitSpeechText(text, maxChars = 1100) {
-  const clean = cleanSpeechText(text);
-  const sentences = clean.match(/[^.!?]+[.!?]*/g) || [clean];
+function updateReadRateLabel() {
+  const rate = readRate();
+  byId("read-rate-value").textContent = `${rate.toFixed(2)}x`;
+  readSession?.media?.setRate?.(rate);
+}
+
+function splitDeviceText(text, maxChars = 200) {
+  const characters = Array.from(text.trim());
   const chunks = [];
-  let current = "";
-
-  sentences.forEach((sentence) => {
-    const trimmed = sentence.trim();
-    if (!trimmed) {
-      return;
-    }
-
-    if (trimmed.length > maxChars) {
-      const words = trimmed.split(/\s+/);
-      let wordChunk = "";
-      words.forEach((word) => {
-        const candidate = wordChunk ? `${wordChunk} ${word}` : word;
-        if (candidate.length > maxChars && wordChunk) {
-          chunks.push(wordChunk);
-          wordChunk = word;
-        } else {
-          wordChunk = candidate;
+  let start = 0;
+  while (start < characters.length) {
+    const limit = Math.min(start + maxChars, characters.length);
+    let end = limit;
+    if (limit < characters.length) {
+      let wordEnd;
+      let sentenceEnd;
+      for (let index = limit - 1; index > start; index -= 1) {
+        if (wordEnd === undefined && /\s/.test(characters[index])) wordEnd = index;
+        if (index >= start + maxChars / 2 && /[.!?]/.test(characters[index]) &&
+            /\s/.test(characters[index + 1])) {
+          sentenceEnd = index + 1;
+          break;
         }
-      });
-      if (wordChunk) {
-        chunks.push(wordChunk);
       }
-      return;
+      end = sentenceEnd ?? wordEnd ?? limit;
     }
-
-    const candidate = current ? `${current} ${trimmed}` : trimmed;
-    if (candidate.length > maxChars && current) {
-      chunks.push(current);
-      current = trimmed;
-    } else {
-      current = candidate;
-    }
-  });
-
-  if (current) {
-    chunks.push(current);
+    chunks.push(characters.slice(start, end).join(""));
+    start = end;
+    while (start < characters.length && /\s/.test(characters[start])) start += 1;
   }
   return chunks;
 }
 
-function clearCurrentAudio() {
-  if (currentAudio) {
-    currentAudio.pause();
-    currentAudio.removeAttribute("src");
-    currentAudio.load();
-    currentAudio = null;
+function localReadVoice() {
+  const local = readVoices.filter((voice) => voice.localService === true);
+  const english = local.filter((voice) => /^en(?:-|$)/i.test(voice.lang));
+  return english.find((voice) => voice.default) || english[0] ||
+    local.find((voice) => voice.default) || local[0];
+}
+
+function syncReadVoices() {
+  readVoices = speechSupported() ? window.speechSynthesis.getVoices() : [];
+  const select = byId("read-voice");
+  const preferred = localStorage.getItem(readVoiceStorageKey) || "";
+  select.replaceChildren();
+  const automatic = document.createElement("option");
+  automatic.value = "";
+  automatic.textContent = "Automatic (local only)";
+  select.appendChild(automatic);
+  for (const voice of readVoices) {
+    const option = document.createElement("option");
+    option.value = voice.voiceURI;
+    option.textContent = `${voice.name} (${voice.lang}) — ${voice.localService ? "Local" : "Network"}`;
+    select.appendChild(option);
   }
-  if (currentAudioUrl) {
-    URL.revokeObjectURL(currentAudioUrl);
-    currentAudioUrl = null;
+  select.value = readVoices.some((voice) => voice.voiceURI === preferred) ? preferred : "";
+  select.disabled = !readVoices.length;
+  updateReadAvailability();
+}
+
+function updateReadAvailability() {
+  const selected = byId("read-section").value;
+  const sections = selected === "all" ? readSections : [selected];
+  const cached = sections.filter((section) => readCache?.manifest?.tracks?.[section]?.chunks?.length);
+  const cacheLabels = {
+    loading: "Checking saved audio",
+    missing: "No saved audio for this selection",
+    error: "Saved audio could not be checked",
+  };
+  const cacheLabel = cached.length
+    ? `Saved audio listed for ${selected === "all" ? `${cached.length} of ${sections.length} sections` : "this section"}`
+    : cacheLabels[readCache?.state] || cacheLabels.missing;
+  const voice = selectedReadVoice();
+  const deviceLabel = voice
+    ? `${voice.localService ? "Local" : "Network"} voice selected`
+    : speechSupported() ? "No local voice available" : "Device speech unsupported";
+  byId("read-availability").textContent = `${cacheLabel}. ${deviceLabel}.`;
+}
+
+function selectedReadVoice() {
+  const selected = byId("read-voice").value;
+  return readVoices.find((voice) => selected && voice.voiceURI === selected) || localReadVoice();
+}
+
+async function readRequest(url, signal, consume) {
+  if (signal.aborted) throw signal.reason;
+  const request = new AbortController();
+  const abort = () => request.abort(signal.reason);
+  signal.addEventListener("abort", abort, { once: true });
+  const timer = setTimeout(() => request.abort(), 8000);
+  try {
+    const response = await apiFetch(url, { signal: request.signal });
+    if (request.signal.aborted) throw request.signal.reason;
+    return await consume(response);
+  } finally {
+    clearTimeout(timer);
+    signal.removeEventListener("abort", abort);
   }
+}
+
+function loadReadCache(cache) {
+  if (cache.pending) return cache.pending;
+  cache.state = "loading";
+  const url = `/tts/brief/${encodeURIComponent(cache.id)}`;
+  cache.pending = readRequest(url, cache.controller.signal, (response) => {
+    if (response.status === 404) return null;
+    if (!response.ok) throw new Error("Could not read saved audio.");
+    return response.json();
+  }).then((manifest) => {
+    cache.manifest = manifest;
+    cache.state = manifest ? "ready" : "missing";
+    return manifest;
+  }).catch(() => {
+    cache.state = "error";
+    return null;
+  }).finally(() => {
+    cache.pending = null;
+    if (cache === readCache) updateReadAvailability();
+  });
+  updateReadAvailability();
+  return cache.pending;
+}
+
+function resetReadBrief(data) {
+  stopSpeech(false);
+  readCache?.controller.abort();
+  readCache = data?.history_id == null ? null : {
+    id: data.history_id,
+    controller: new AbortController(),
+    state: "missing",
+    manifest: null,
+    pending: null,
+  };
+  if (readCache) loadReadCache(readCache);
+  else updateReadAvailability();
+  setReadStatus("");
 }
 
 function stopSpeech(showStatus = true) {
-  if (speechSupported()) {
-    window.speechSynthesis.cancel();
+  const previous = readSession;
+  readSession = null;
+  previous?.controller.abort();
+  previous?.media?.cancel();
+  if (previous && readCache?.pending) {
+    readCache.controller.abort();
+    readCache = { ...readCache, controller: new AbortController(), state: "missing", pending: null };
+    updateReadAvailability();
   }
-  if (currentAudioController) {
-    currentAudioController.abort();
-    currentAudioController = null;
-  }
-  clearCurrentAudio();
-  currentUtterance = null;
-  currentAudioChunks = [];
-  currentAudioIndex = 0;
-  currentAudioQueue = [];
-  currentAudioQueueIndex = 0;
-  updateReadButtons("idle");
-  if (showStatus) {
-    setReadStatus("Stopped.");
-  }
+  updateReadButtons();
+  if (showStatus) setReadStatus("Stopped.");
 }
 
-function toggleSpeechPause() {
-  if (currentAudio) {
-    if (currentAudio.paused) {
-      currentAudio.play();
-      updateReadButtons("speaking");
-      setReadStatus("Playing high-quality audio.");
-    } else {
-      currentAudio.pause();
-      updateReadButtons("paused");
-      setReadStatus("Paused.");
-    }
-    return;
-  }
-
-  if (!speechSupported() || !currentUtterance) {
-    return;
-  }
-
-  if (window.speechSynthesis.paused) {
-    window.speechSynthesis.resume();
-    updateReadButtons("speaking");
-    setReadStatus("Reading.");
-  } else if (window.speechSynthesis.speaking) {
-    window.speechSynthesis.pause();
-    updateReadButtons("paused");
-    setReadStatus("Paused.");
-  }
+function readIsActive(session) {
+  return readSession === session;
 }
 
-function playBrowserSpeech(text, statusMessage = "Using browser voice fallback.") {
-  if (!speechSupported()) {
-    setReadStatus("Read aloud is not supported in this browser.", "error");
-    updateReadButtons("idle");
-    return;
-  }
-
-  clearCurrentAudio();
-  window.speechSynthesis.cancel();
-  const utterance = new SpeechSynthesisUtterance(text);
-  utterance.rate = Number.parseFloat(byId("read-rate").value || "1");
-  utterance.pitch = 1;
-  utterance.onstart = () => {
-    updateReadButtons("speaking");
-    setReadStatus(statusMessage);
-  };
-  utterance.onend = () => {
-    currentUtterance = null;
-    updateReadButtons("idle");
-    setReadStatus("Finished.");
-  };
-  utterance.onerror = () => {
-    currentUtterance = null;
-    updateReadButtons("idle");
-    setReadStatus("Could not read aloud.", "error");
-  };
-
-  currentUtterance = utterance;
-  window.speechSynthesis.speak(utterance);
+function setPlaybackStatus(state, message) {
+  updateReadButtons(state);
+  setReadStatus(message);
 }
 
-async function fetchSpeechAudio(text) {
-  currentAudioController = new AbortController();
-  try {
-    const response = await apiFetch("/tts/speech", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ text }),
-      signal: currentAudioController.signal,
-    });
-    if (!response.ok) {
-      let detail = `Request failed with ${response.status}`;
+function playCachedChunk(session, blob) {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(blob);
+    const audio = new Audio();
+    let paused = false;
+    let deferredError;
+    let playAttempt = 0;
+    let timer;
+    const label = "Playing saved audio.";
+    const finish = (error) => {
+      if (session.media !== media) return;
+      session.media = null;
+      clearTimeout(timer);
+      audio.onplaying = audio.onended = audio.onerror = audio.onwaiting = null;
+      audio.pause();
+      audio.removeAttribute("src");
+      audio.load();
+      URL.revokeObjectURL(url);
+      if (error) reject(error);
+      else resolve();
+    };
+    const waitForAudio = () => {
+      clearTimeout(timer);
+      if (!paused) timer = setTimeout(() => finish(new Error("Saved audio timed out.")), 12000);
+    };
+    const play = () => {
+      const attempt = ++playAttempt;
+      waitForAudio();
+      const fail = (error) => {
+        if (attempt === playAttempt && !paused) finish(error);
+      };
       try {
-        const data = await response.json();
-        detail = data.detail || detail;
-      } catch {
-        detail = response.statusText || detail;
+        audio.play()?.catch(fail);
+      } catch (error) {
+        fail(error);
       }
-      throw new Error(detail);
-    }
-    return response.blob();
-  } finally {
-    currentAudioController = null;
-  }
+    };
+    const media = {
+      cancel: () => finish(new Error("Playback stopped.")),
+      toggle() {
+        paused = !paused;
+        if (paused) {
+          playAttempt += 1;
+          clearTimeout(timer);
+          audio.pause();
+          setPlaybackStatus("paused", "Paused.");
+        } else if (deferredError) {
+          finish(deferredError);
+        } else {
+          setPlaybackStatus("speaking", label);
+          play();
+        }
+      },
+      setRate: (rate) => { audio.playbackRate = rate; },
+    };
+    session.media = media;
+    audio.onplaying = () => {
+      if (session.media !== media || paused) return;
+      clearTimeout(timer);
+      setPlaybackStatus("speaking", label);
+    };
+    audio.onwaiting = waitForAudio;
+    audio.onended = () => {
+      if (!paused) finish();
+    };
+    audio.onerror = () => {
+      const error = new Error("Could not play saved audio.");
+      if (paused) deferredError = error;
+      else finish(error);
+    };
+    audio.src = url;
+    audio.playbackRate = readRate();
+    setPlaybackStatus("speaking", label);
+    play();
+  });
 }
 
-async function fetchSavedSpeechAudio(url) {
-  currentAudioController = new AbortController();
-  try {
-    const response = await apiFetch(url, {
-      signal: currentAudioController.signal,
-    });
-    if (!response.ok) {
-      let detail = `Request failed with ${response.status}`;
+function playDeviceChunk(session, text) {
+  return new Promise((resolve, reject) => {
+    const synthesis = window.speechSynthesis;
+    let activeUtterance;
+    let timer;
+    let offset = 0;
+    const label = session.voice.localService ? "Reading with a local voice." : "Reading with a network voice.";
+    const clearUtterance = () => {
+      clearTimeout(timer);
+      if (!activeUtterance) return;
+      const utterance = activeUtterance;
+      activeUtterance = null;
+      utterance.onend = utterance.onerror = utterance.onboundary = null;
+    };
+    const finish = (error) => {
+      if (session.media !== media) return;
+      session.media = null;
+      clearUtterance();
+      if (error) {
+        synthesis.cancel();
+        reject(error);
+      } else {
+        resolve();
+      }
+    };
+    const speak = () => {
+      const start = offset;
+      const utterance = new window.SpeechSynthesisUtterance(text.slice(start));
+      utterance.voice = session.voice;
+      utterance.lang = session.voice.lang;
+      utterance.rate = readRate();
+      activeUtterance = utterance;
+      utterance.onboundary = (event) => {
+        if (activeUtterance === utterance && event.name === "word" && event.charIndex >= 0) {
+          offset = Math.min(start + event.charIndex, text.length - 1);
+        }
+      };
+      utterance.onend = () => {
+        if (activeUtterance === utterance) finish();
+      };
+      const fail = () => {
+        if (activeUtterance === utterance) finish(new Error("Device voice did not finish."));
+      };
+      utterance.onerror = fail;
+      timer = setTimeout(fail, 30000);
+      setPlaybackStatus("speaking", label);
       try {
-        const data = await response.json();
-        detail = data.detail || detail;
+        synthesis.speak(utterance);
       } catch {
-        detail = response.statusText || detail;
+        fail();
       }
-      throw new Error(detail);
+    };
+    const media = {
+      cancel: () => finish(new Error("Playback stopped.")),
+      toggle() {
+        if (activeUtterance) {
+          // Some Android engines implement pause as cancel. Resume our own short chunk.
+          clearUtterance();
+          synthesis.cancel();
+          setPlaybackStatus("paused", "Paused.");
+        } else {
+          speak();
+        }
+      },
+    };
+    session.media = media;
+    speak();
+  });
+}
+
+async function playReadSection(session, section, text, track, cache) {
+  if (audioSupported() && track?.chunks?.length) {
+    try {
+      for (const chunk of track.chunks) {
+        const url = `/tts/brief/${encodeURIComponent(cache.id)}/${section}/${chunk.index}`;
+        setPlaybackStatus("loading", "Loading saved audio…");
+        const blob = await readRequest(url, session.controller.signal, (response) => {
+          if (!response.ok) throw new Error("Saved audio is unavailable.");
+          return response.blob();
+        });
+        if (!readIsActive(session)) return true;
+        if (!blob.size) throw new Error("Saved audio is empty.");
+        await playCachedChunk(session, blob);
+        if (!readIsActive(session)) return true;
+      }
+      return true;
+    } catch {
+      if (!readIsActive(session)) return true;
+      // The manifest has no text offsets, so device speech restarts only this section.
+      setReadStatus("Saved audio interrupted. Trying the device voice.");
     }
-    return response.blob();
-  } finally {
-    currentAudioController = null;
   }
-}
-
-async function playMistralAudioChunk() {
-  if (currentAudioIndex >= currentAudioChunks.length) {
-    updateReadButtons("idle");
-    setReadStatus("Finished.");
-    return;
-  }
-
-  const chunkNumber = currentAudioIndex + 1;
-  setReadStatus(`Generating high-quality audio ${chunkNumber}/${currentAudioChunks.length}...`);
-  updateReadButtons("loading");
-  const blob = await fetchSpeechAudio(currentAudioChunks[currentAudioIndex]);
-  clearCurrentAudio();
-
-  currentAudioUrl = URL.createObjectURL(blob);
-  currentAudio = new Audio(currentAudioUrl);
-  currentAudio.playbackRate = Number.parseFloat(byId("read-rate").value || "1");
-  currentAudio.onplay = () => {
-    updateReadButtons("speaking");
-    setReadStatus(`Playing high-quality audio ${chunkNumber}/${currentAudioChunks.length}.`);
-  };
-  currentAudio.onended = () => {
-    clearCurrentAudio();
-    currentAudioIndex += 1;
-    playMistralAudioChunk().catch((error) => {
-      if (error.name === "AbortError") {
-        return;
-      }
-      setReadStatus("High-quality audio failed; using browser voice fallback.", "error");
-      playBrowserSpeech(currentSpeechText);
-    });
-  };
-  currentAudio.onerror = () => {
-    clearCurrentAudio();
-    setReadStatus("High-quality audio failed; using browser voice fallback.", "error");
-    playBrowserSpeech(currentSpeechText);
-  };
-
-  await currentAudio.play();
-}
-
-async function playSavedAudioQueueChunk() {
-  if (currentAudioQueueIndex >= currentAudioQueue.length) {
-    updateReadButtons("idle");
-    setReadStatus("Finished.");
-    return;
-  }
-
-  const chunkNumber = currentAudioQueueIndex + 1;
-  setReadStatus(`Loading saved Mistral audio ${chunkNumber}/${currentAudioQueue.length}...`);
-  updateReadButtons("loading");
-  const blob = await fetchSavedSpeechAudio(currentAudioQueue[currentAudioQueueIndex]);
-  clearCurrentAudio();
-  currentAudioUrl = URL.createObjectURL(blob);
-  currentAudio = new Audio(currentAudioUrl);
-  currentAudio.playbackRate = Number.parseFloat(byId("read-rate").value || "1");
-  currentAudio.onplay = () => {
-    updateReadButtons("speaking");
-    setReadStatus(`Playing saved Mistral audio ${chunkNumber}/${currentAudioQueue.length}.`);
-  };
-  currentAudio.onended = () => {
-    clearCurrentAudio();
-    currentAudioQueueIndex += 1;
-    playSavedAudioQueueChunk().catch((error) => {
-      if (error.name === "AbortError") {
-        return;
-      }
-      setReadStatus("Saved audio failed; generating audio now.", "error");
-      playMistralAudioChunk().catch(() => playBrowserSpeech(currentSpeechText));
-    });
-  };
-  currentAudio.onerror = () => {
-    clearCurrentAudio();
-    setReadStatus("Saved audio failed; generating audio now.", "error");
-    playMistralAudioChunk().catch(() => playBrowserSpeech(currentSpeechText));
-  };
-
-  await currentAudio.play();
-}
-
-async function loadBriefAudioManifest(options = {}) {
-  const quiet = Boolean(options.quiet);
-  if (!latestBriefData || !latestBriefData.history_id || !ttsAudioEnabled) {
-    latestBriefAudioManifest = null;
-    return null;
-  }
-
+  if (!text || !session.voice) return false;
   try {
-    const manifest = await fetchJson(`/tts/brief/${encodeURIComponent(latestBriefData.history_id)}`);
-    latestBriefAudioManifest = manifest;
-    if (!quiet && readAloudIsIdle()) {
-      setReadStatus("Ready. Saved Mistral audio available.");
+    for (const chunk of splitDeviceText(text)) {
+      await playDeviceChunk(session, chunk);
+      if (!readIsActive(session)) return true;
     }
-    return manifest;
+    return true;
   } catch {
-    latestBriefAudioManifest = null;
-    if (!quiet && readAloudIsIdle()) {
-      setReadStatus("Saved audio is still being generated; live Mistral audio is available.");
-    }
-    return null;
-  }
-}
-
-async function playSavedBriefAudioIfAvailable(section) {
-  const manifest = latestBriefAudioManifest || (await loadBriefAudioManifest({ quiet: true }));
-  const urls = briefAudioManifestUrls(manifest, section);
-  if (!urls.length) {
     return false;
   }
-
-  currentAudioQueue = urls;
-  currentAudioQueueIndex = 0;
-  await playSavedAudioQueueChunk();
-  return true;
 }
 
 async function playSpeech() {
-  const selectedSection = byId("read-section").value;
-  const text = buildBriefSpeechText(latestBriefData, selectedSection);
-  if (!text) {
+  if (readSession) return;
+  const selected = byId("read-section").value;
+  const sections = selected === "all" ? readSections : [selected];
+  const parts = sections.map((section) => ({
+    section,
+    text: buildBriefSpeechText(latestBriefData, section),
+  }));
+  const cache = readCache;
+  if (!cache && !parts.some(({ text }) => text)) {
     setReadStatus("Load a brief before using read aloud.", "error");
     return;
   }
-
+  const session = { controller: new AbortController(), voice: selectedReadVoice(), media: null };
+  readSession = session;
+  let manifest = null;
+  if (cache && audioSupported() && (cache.manifest || window.navigator?.onLine !== false)) {
+    setPlaybackStatus("loading", "Checking saved audio…");
+    manifest = cache.manifest || await loadReadCache(cache);
+    if (!readIsActive(session)) return;
+  }
+  let played = false;
+  let skipped = false;
+  for (const { section, text } of parts) {
+    const track = manifest?.tracks?.[section];
+    if (!text && !track?.chunks?.length) continue;
+    const success = await playReadSection(session, section, text, track, cache);
+    if (!readIsActive(session)) return;
+    played ||= success;
+    skipped ||= !success;
+  }
   stopSpeech(false);
-  currentSpeechText = text;
-  currentAudioChunks = splitSpeechText(text);
-  currentAudioIndex = 0;
-
-  if (!audioSupported()) {
-    playBrowserSpeech(text, "Reading with browser voice.");
-    return;
-  }
-
-  if (!ttsAudioEnabled) {
-    await loadTtsStatus({ quiet: true });
-  }
-
-  if (!ttsAudioEnabled) {
-    playBrowserSpeech(text, "Mistral API key not detected; using browser voice fallback.");
-    return;
-  }
-
-  if (await playSavedBriefAudioIfAvailable(selectedSection)) {
-    return;
-  }
-
-  try {
-    await playMistralAudioChunk();
-  } catch (error) {
-    if (error.name === "AbortError") {
-      return;
-    }
-    if (speechSupported()) {
-      setReadStatus("High-quality audio unavailable; using browser voice fallback.", "error");
-      playBrowserSpeech(text);
-      return;
-    }
-    updateReadButtons("idle");
-    setReadStatus(error.message || "Could not generate high-quality audio.", "error");
+  if (skipped || !played) {
+    setReadStatus(played
+      ? "Some sections could not be played. Read their text below."
+      : "Audio is unavailable. Read the brief text below.", "error");
+  } else {
+    setReadStatus("Finished.");
   }
 }
 
 function initReadAloud() {
+  updateReadButtons();
   updateReadRateLabel();
-  if (audioSupported()) {
-    setReadStatus("Checking Mistral audio...");
-  } else if (speechSupported()) {
-    setReadStatus("Ready. Browser voice fallback only.");
-  } else {
-    setReadStatus("Read aloud is not supported in this browser.", "error");
-  }
-  updateReadButtons("idle");
-}
-
-async function loadTtsStatus(options = {}) {
-  const quiet = Boolean(options.quiet);
-
-  if (!audioSupported()) {
-    ttsAudioEnabled = false;
-    return;
-  }
-
-  try {
-    const status = await fetchJson("/tts/status");
-    ttsAudioEnabled = Boolean(status.enabled);
-    if (!quiet && readAloudIsIdle()) {
-      if (ttsAudioEnabled) {
-        setReadStatus("Ready. Mistral audio enabled.");
-      } else {
-        setReadStatus("Mistral API key not detected; browser fallback available.", "error");
-      }
-    }
-    if (ttsAudioEnabled && latestBriefData && latestBriefData.history_id && !latestBriefAudioManifest) {
-      loadBriefAudioManifest({ quiet });
-    }
-  } catch (error) {
-    ttsAudioEnabled = false;
-    if (!quiet && readAloudIsIdle()) {
-      setReadStatus("Could not verify Mistral audio; browser fallback available.", "error");
-    }
+  syncReadVoices();
+  if (speechSupported()) {
+    window.speechSynthesis.addEventListener("voiceschanged", syncReadVoices);
   }
 }
 
@@ -811,9 +803,10 @@ async function loadSystemStatus() {
     container.appendChild(renderStatusItem("Model", llm.enabled ? llm.provider : "fallback"));
     container.appendChild(
       renderStatusItem(
-        "Read aloud",
-        status.tts_configured ? "Mistral audio" : "Browser fallback",
-        status.tts_configured,
+        "Live speech generation",
+        { ready: "Enabled", disabled: "Disabled", not_configured: "Needs configuration" }[
+          status.live_tts_state
+        ] || "Unknown",
       ),
     );
     container.appendChild(
@@ -1326,7 +1319,7 @@ function renderBriefNotices(notices) {
 
 function renderBriefData(data) {
   latestBriefData = data;
-  latestBriefAudioManifest = null;
+  resetReadBrief(data);
   const brief = byId("brief");
   brief.innerHTML = "";
 
@@ -1352,12 +1345,11 @@ function renderBriefData(data) {
   brief.appendChild(renderSection("Sports", data.sports || [], "Sports"));
   brief.appendChild(renderFinanceSection(data.finance || []));
 
-  if (data.history_id && ttsAudioEnabled) {
-    loadBriefAudioManifest({ quiet: false });
-  }
 }
 
 async function loadBrief() {
+  latestBriefData = null;
+  resetReadBrief();
   const brief = byId("brief");
   brief.innerHTML = "";
   brief.appendChild(createNotice("Fetching morning brief..."));
@@ -1540,11 +1532,25 @@ byId("refresh-brief").addEventListener("click", loadBrief);
 byId("refresh-status").addEventListener("click", loadSystemStatus);
 byId("load-history").addEventListener("click", loadBriefHistory);
 byId("read-play").addEventListener("click", playSpeech);
-byId("read-pause").addEventListener("click", toggleSpeechPause);
+byId("read-pause").addEventListener("click", () => readSession?.media?.toggle());
+byId("read-section").addEventListener("change", () => {
+  stopSpeech(false);
+  updateReadAvailability();
+  setReadStatus("");
+});
+byId("read-voice").addEventListener("change", (event) => {
+  localStorage.setItem(readVoiceStorageKey, event.target.value);
+  stopSpeech(false);
+  updateReadAvailability();
+  setReadStatus("");
+});
 byId("read-stop").addEventListener("click", () => stopSpeech());
 byId("read-rate").addEventListener("input", updateReadRateLabel);
 byId("enable-notifications").addEventListener("click", enableNotifications);
-window.addEventListener("beforeunload", () => stopSpeech(false));
+window.addEventListener("beforeunload", () => {
+  stopSpeech(false);
+  readCache?.controller.abort();
+});
 
 function registerServiceWorker() {
   if (!("serviceWorker" in navigator)) {
@@ -1566,7 +1572,6 @@ async function init() {
   await Promise.allSettled([
     loadPreferences(),
     loadSystemStatus(),
-    loadTtsStatus(),
     loadInitialBrief(),
     loadNotificationStatus(),
   ]);
