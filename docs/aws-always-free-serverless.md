@@ -9,12 +9,13 @@ personal app better:
 - EventBridge Scheduler for a pre-9 AM preparation run and the 9 AM America/Toronto notification run
 - Web Push for Android PWA notifications
 - Gmail SMTP for optional manual/local email delivery
-- Mistral or deterministic fallback for LLM behavior
+- Deterministic text by default, with optional approved Cloudflare Workers AI and Groq text generation
 - Systems Manager Parameter Store SecureString values for hosted secrets
 
-This is "always-free-friendly" for 1-2 users because request volume and storage
-should stay far below the always-free service limits. It is not fully AWS-only:
-email still uses Gmail SMTP and optional LLM calls still use Mistral.
+The architecture targets low usage for one or two users. Actual costs depend
+on account-wide usage, eligibility and external provider plans. Keep provider
+features off until quotas, billing and data handling are approved.
+[Release prerequisites](mistral-exit-release-preflight.md).
 
 ## Tradeoffs
 
@@ -70,26 +71,24 @@ Generate VAPID keys for Web Push:
 conda run -n ai_ast python scripts/generate_vapid_keys.py
 ```
 
-Create these SecureString parameters before deploying the SSM-backed template:
+Keep the existing SSM prefix and use the approved secret input procedure for
+Standard SecureString parameters. Keep secret values out of CLI arguments,
+logs and deployment parameters. Use the configured SSM encryption key.
 
-```bash
-aws ssm put-parameter --name /personal-ai-assistant/prod/smtp_password --type SecureString --value "YOUR_GMAIL_APP_PASSWORD" --overwrite --profile ai-assistant --region us-east-2
-aws ssm put-parameter --name /personal-ai-assistant/prod/mistral_api_key --type SecureString --value "YOUR_MISTRAL_API_KEY" --overwrite --profile ai-assistant --region us-east-2
-aws ssm put-parameter --name /personal-ai-assistant/prod/app_access_token --type SecureString --value "YOUR_APP_ACCESS_TOKEN" --overwrite --profile ai-assistant --region us-east-2
-aws ssm put-parameter --name /personal-ai-assistant/prod/push_vapid_public_key --type SecureString --value "YOUR_PUSH_VAPID_PUBLIC_KEY" --overwrite --profile ai-assistant --region us-east-2
-aws ssm put-parameter --name /personal-ai-assistant/prod/push_vapid_private_key --type SecureString --value "YOUR_PUSH_VAPID_PRIVATE_KEY" --overwrite --profile ai-assistant --region us-east-2
-aws ssm put-parameter --name /personal-ai-assistant/prod/brief_audio_object_access_key_id --type SecureString --value "YOUR_R2_ACCESS_KEY_ID" --overwrite --profile ai-assistant --region us-east-2
-aws ssm put-parameter --name /personal-ai-assistant/prod/brief_audio_object_secret_access_key --type SecureString --value "YOUR_R2_SECRET_ACCESS_KEY" --overwrite --profile ai-assistant --region us-east-2
-```
-
-Use standard SecureString parameters and the AWS-managed SSM key. Do not create
-a customer-managed KMS key for this MVP.
+- For hosted authentication and Web Push, retain `app_access_token`,
+  `push_vapid_public_key` and `push_vapid_private_key`.
+- Retain `brief_audio_object_access_key_id` and
+  `brief_audio_object_secret_access_key` when using the existing R2 cache.
+- Keep `smtp_password` where SMTP is explicitly configured. Scheduled email
+  defaults off.
+- The deterministic deployment needs no text-provider credential. The
+  optional Cloudflare/Groq chain uses the names in the
+  [hosted text guide](hosted-text.md).
 
 ## Cloudflare R2 Audio Storage
 
-Create one R2 bucket in Cloudflare for generated MP3 chunks. Generate an R2 API
-token with Object Read & Write permission scoped to that bucket. Use the S3 API
-endpoint from the R2 dashboard:
+Preserve the existing R2 bucket, scoped credentials and prefix so saved MP3s
+remain available. Use the S3 API endpoint from the R2 dashboard:
 
 ```text
 https://YOUR_ACCOUNT_ID.r2.cloudflarestorage.com
@@ -101,14 +100,10 @@ inside the free tier target.
 
 ## Deploy
 
-From the repo root:
-
-```powershell
-sam build --template-file deploy/aws/template.yaml
-sam deploy --guided --capabilities CAPABILITY_IAM CAPABILITY_AUTO_EXPAND
-```
-
-When SAM prompts for parameters, use values like:
+Build from the reviewed revision and follow the
+[authorized change-set workflow](mistral-exit-release-preflight.md#3-review-and-apply-a-change-set).
+For a stack update, preserve the existing nonsecret parameter values and
+resource identities. These examples describe the deterministic configuration:
 
 ```text
 Stack Name: personal-ai-assistant
@@ -129,6 +124,8 @@ FinanceIntelligenceProvider: auto
 DailyQuoteEnabled: true
 DailyNoteProvider: auto
 ModelProvider: fallback
+ModelFallbackProvider: fallback
+HostedTaskText: false
 PipelineScheduleExpression: cron(45 8 * * ? *)
 ScheduleExpression: cron(0 9 * * ? *)
 ScheduleTimezone: America/Toronto
@@ -159,12 +156,46 @@ curl.exe "$url/status" -H "X-App-Token: $token"
 Then install the PWA from Android Chrome and tap **Enable Notifications** under
 System Status if the phone has not already been subscribed.
 
-The morning pipeline schedules are created by `deploy/aws/template.yaml`. The
-preparation run starts at 8:45 AM America/Toronto so brief audio can be ready
-before 9 AM. The notification run stays at 9 AM America/Toronto and also checks
-that saved audio exists before sending the phone notification. Hosted scheduled
-email is disabled by `MORNING_BRIEF_EMAIL_ENABLED=false`. Each schedule retries
-failed runs at most 3 times within one hour.
+### Optional hosted text
+
+The SAM template defaults both text provider parameters to `fallback`.
+Provider activation uses the existing function and SSM prefix. See the
+[hosted text configuration](hosted-text.md) for parameter names, privacy checks
+and the distinction between configuration and observed success.
+
+### Scheduled delivery and retries
+
+The template schedules preparation for 8:45 AM America/Toronto. It saves the
+text brief before attempting optional audio. At 9 AM, the send job uses the
+same-day history ID. If preparation missed, it saves a last-resort text edition
+from preferences and bundled content, without fresh headlines, AI or RSS calls.
+It checks cached audio status only after dispatch. Missing credits, audio or R2
+access therefore do not hold up a phone notification. Notification links
+open saved text before checking audio. Read Aloud tries saved files first,
+then device speech and readable text. Live synthesis and pre-generation
+are disabled by default. [Samsung Chrome/PWA checklist](audio-playback-acceptance.md).
+
+Web Push attempts each outstanding subscription with a 10-second connect/read
+timeout. A transport failure on one device allows later devices to receive the
+brief. Expired subscriptions (HTTP 404/410) are removed. Optional SMTP email
+runs after push when `MORNING_BRIEF_EMAIL_ENABLED=true`; the hosted default is
+false. After both attempts, outstanding push, SMTP or receipt failures surface
+as function errors. An email receipt read failure skips SMTP for that attempt.
+A write failure after SMTP acceptance can cause a second email on retry.
+
+Daily receipts record provider acceptance per subscription and for email.
+Sequential retries skip recorded successes. A provider timeout with an unknown
+outcome, overlapping invocations, or a crash before a receipt is written can
+produce duplicates. A receipt does not confirm that the device displayed a
+notification.
+
+Scheduler invokes Lambda asynchronously. The template allows up to three
+Scheduler retries within one hour when delivering the event to Lambda.
+Lambda handles subsequent function errors under its own asynchronous retry
+policy. Verify the effective deployed Lambda policy during hosted acceptance
+in [issue #6](https://github.com/tolu36/ai_assistant/issues/6).
+[AWS Scheduler invocation](https://docs.aws.amazon.com/lambda/latest/dg/with-eventbridge-scheduler.html)
+and [Lambda asynchronous error handling](https://docs.aws.amazon.com/lambda/latest/dg/invocation-async-error-handling.html).
 
 Keep this as the only active production schedule. Do not add another scheduled
 runner for `scripts/send_morning_brief.py`, or the app can send duplicate
@@ -172,19 +203,11 @@ emails from separate runtimes with different configuration and preferences.
 
 ## Updating The App
 
-After code changes:
-
-```powershell
-sam build --template-file deploy/aws/template.yaml
-sam deploy --resolve-s3 --no-confirm-changeset --capabilities CAPABILITY_IAM CAPABILITY_AUTO_EXPAND --profile ai-assistant --region us-east-2 --stack-name personal-ai-assistant --template-file .aws-sam/build/template.yaml
-```
-
-To enable Mistral-backed article summaries, finance intelligence, and daily
-notes after the stack exists:
-
-```powershell
-sam deploy --resolve-s3 --no-confirm-changeset --capabilities CAPABILITY_IAM CAPABILITY_AUTO_EXPAND --profile ai-assistant --region us-east-2 --stack-name personal-ai-assistant --template-file .aws-sam/build/template.yaml --parameter-overrides ModelProvider=mistral NewsSummaryProvider=llm FinanceIntelligenceProvider=llm DailyNoteProvider=llm DailyQuoteEnabled=true
-```
+Build and verify the candidate locally. Use the approval and change-set steps
+in the [release runbook](mistral-exit-release-preflight.md). Switch both model
+selectors to `fallback` and keep `HostedTaskText=false` for deterministic
+operation. Consult [hosted text configuration](hosted-text.md) for separately
+authorized provider activation.
 
 Use `NewsSummaryProvider=auto` if you want the app to use LLM summaries only
 when the configured model provider is enabled. Use `NewsSummaryProvider=off`
@@ -194,12 +217,13 @@ available, `llm` to force an LLM attempt, and `off` for deterministic fallback.
 
 ## Important Cost Controls
 
-- Use `MODEL_PROVIDER=fallback` or `mistral`; do not package local
-  Transformers/Torch into Lambda.
+- Keep `ModelProvider` and `ModelFallbackProvider` at `fallback` until a
+  hosted provider has been approved. Keep local Transformers/Torch out of
+  the Lambda package.
 - Keep DynamoDB provisioned throughput at `1` read and `1` write capacity unit.
 - Keep generated audio in Cloudflare R2 Standard storage and set a lifecycle
   rule to delete the `brief-audio/` prefix after 7 days. The app also deletes
-  R2 objects older than `BriefAudioRetentionDays` during audio generation.
+  R2 objects older than `BriefAudioRetentionDays` during brief preparation.
 - Keep Web Push enabled only for your own devices. Stale subscriptions are
   removed automatically when push services return 404 or 410.
 - Do not add API Gateway unless you want to learn it or need its features.
