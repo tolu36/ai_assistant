@@ -11,7 +11,7 @@ stay focused on setup, running, and deployment.
 - Mistral TTS is enabled for prebuilt read-aloud audio.
 - Cloudflare R2 stores prebuilt morning brief MP3 chunks for 7 days.
 - EventBridge Scheduler prepares the morning brief and Mistral audio at 8:45 AM America/Toronto.
-- EventBridge Scheduler sends an Android PWA Web Push notification at 9 AM America/Toronto only after audio is ready.
+- EventBridge Scheduler sends an Android PWA Web Push notification at 9 AM America/Toronto using the saved same-day text brief, with optional audio.
 - Hosted scheduled email is disabled; Gmail SMTP remains available for manual/local sends.
 - Permanent HTTPS hosting works through Lambda Function URL, and the Android PWA can be installed from that URL.
 - Daily note is included with an LLM-generated positive quote and reflection prompt when an LLM is enabled.

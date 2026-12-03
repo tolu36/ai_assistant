@@ -1,13 +1,13 @@
 from datetime import datetime
 
-from app.services import brief_history, dynamodb_store, preferences
+from app.services import brief_history, dynamodb_store, preferences, push_notifications
 
 
 class FakeTable:
     def __init__(self):
         self.items = {}
 
-    def get_item(self, Key):
+    def get_item(self, Key, ConsistentRead=False):
         item = self.items.get((Key["pk"], Key["sk"]))
         return {"Item": item} if item else {}
 
@@ -76,3 +76,15 @@ def test_dynamodb_proposal_restores_parsed_datetimes(monkeypatch):
 
     assert loaded["parsed"]["start_datetime"] == slot["start"]
     assert loaded["parsed"]["end_datetime"] == slot["end"]
+
+
+def test_daily_delivery_receipts_are_scoped_by_day_and_recipient(monkeypatch):
+    table = FakeTable()
+    monkeypatch.setenv("STORAGE_PROVIDER", "dynamodb")
+    monkeypatch.setattr(dynamodb_store, "_table", lambda: table)
+    day = "2026-05-08"
+    assert not push_notifications.has_delivery_receipt(day, "device")
+    push_notifications.record_delivery(day, "device")
+    assert push_notifications.has_delivery_receipt(day, "device")
+    assert not push_notifications.has_delivery_receipt(day, "email")
+    assert not push_notifications.has_delivery_receipt("2026-05-09", "device")

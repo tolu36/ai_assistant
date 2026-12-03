@@ -31,7 +31,7 @@ Hosted and local private API routes are protected by a single shared
 - Creates calendar events after a task is scheduled or a proposal is confirmed
 - Generates a morning brief with daily note, news, sports, and finance sections
 - Stores single-user preferences locally in SQLite or hosted in DynamoDB
-- Sends an Android push notification when the hosted morning brief and audio are ready
+- Sends an Android push notification when the same-day text brief is saved
 
 ## Key Principles
 
@@ -53,7 +53,7 @@ Hosted and local private API routes are protected by a single shared
 | Brief history | Lets saved briefs be reopened from the UI |
 | Preferences | Stores sports interests, teams, and finance watchlists in SQLite locally or DynamoDB on AWS |
 | Hosted UI | Provides a browser UI through AWS Lambda Function URL |
-| Morning notification | Sends the daily brief notification from EventBridge Scheduler after audio is ready |
+| Morning notification | Sends the daily brief notification at 9 AM using the saved text brief |
 | Phone notifications | Sends an Android PWA Web Push notification when the saved brief is ready |
 | Prebuilt audio | Generates Mistral MP3 chunks before notification time and stores them in Cloudflare R2 |
 | Status endpoint | Reports non-secret runtime configuration and provider health |
@@ -243,9 +243,13 @@ EventBridge Scheduler prepares the brief/audio before 9 AM and sends the phone
 notification at 9 AM. Hosted scheduled email is disabled unless
 `MORNING_BRIEF_EMAIL_ENABLED=true` is explicitly configured.
 
-The hosted notification job requires saved audio to be available before it
-sends the phone notification. If prebuilt audio is unavailable, the scheduled
-job fails and EventBridge retries instead of notifying early.
+The 9 AM job sends the saved text brief even when Mistral or audio storage is
+unavailable. If preparation missed its window, the job saves a last-resort
+edition from preferences and bundled text. This edition has no fresh headlines.
+Phone delivery runs first, followed by configured email. Sequential retries
+skip recipients with a saved success receipt. Overlapping runs or a missing
+receipt after provider acceptance can produce duplicates. See the
+[hosted delivery and retry notes](docs/aws-always-free-serverless.md#scheduled-delivery-and-retries).
 
 ## Android/PWA and Read Aloud
 
@@ -269,8 +273,10 @@ Speech. You can read all sections or choose Daily Note, News, Sports, or
 Finance, then adjust the speech speed before starting playback.
 
 Saved briefs prebuild section-level MP3 chunks when
-`MORNING_BRIEF_PREGENERATE_AUDIO=true`. The app plays those saved files first,
-then falls back to live Mistral generation only if saved audio is missing.
+`MORNING_BRIEF_PREGENERATE_AUDIO=true`. The backend can read existing chunks without a live
+provider key. The current frontend checks live TTS availability before trying
+cached audio, so it may use device speech even when cached audio exists.
+[Issue #5 tracks the playback change](https://github.com/tolu36/ai_assistant/issues/5).
 Local development stores MP3s under `BRIEF_AUDIO_DIR` and deletes cached brief
 audio after `BRIEF_AUDIO_RETENTION_DAYS`. Hosted AWS deployments store generated
 audio in Cloudflare R2 through its S3-compatible API when

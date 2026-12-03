@@ -897,7 +897,7 @@ def _sports_card(item: Dict[str, str], matched_interest: str = "") -> Dict[str, 
     return card
 
 
-def build_sports_section() -> List[Any]:
+def build_sports_section(*, live_feeds: bool = True) -> List[Any]:
     preferences = load_preferences()
     interests = preferences["sports_interests"]
     teams = preferences["sports_teams"]
@@ -905,7 +905,7 @@ def build_sports_section() -> List[Any]:
         return DEFAULT_SPORTS_HEADLINES
 
     feed_urls = _sports_feed_urls(interests)
-    items = fetch_rss_items(feed_urls, per_feed_limit=3, limit=10)
+    items = fetch_rss_items(feed_urls, per_feed_limit=3, limit=10) if live_feeds else []
     lines = []
     league_lines = []
 
@@ -1155,7 +1155,7 @@ def _dedupe_finance_items(items: List[Dict[str, str]]) -> List[Dict[str, str]]:
     return unique
 
 
-def build_finance_section() -> List[Any]:
+def build_finance_section(*, live_feeds: bool = True) -> List[Any]:
     preferences = load_preferences()
     finance_topics = _dedupe(
         preferences.get("finance_topics")
@@ -1165,9 +1165,11 @@ def build_finance_section() -> List[Any]:
         preferences.get("finance_watchlist", [])
         or _get_env_csv("FINANCE_WATCHLIST", FINANCE_WATCHLIST)
     )
-    headlines = _dedupe_finance_items(
-        fetch_rss_items(_finance_feed_urls(watchlist), per_feed_limit=2, limit=10)
-    )
+    headlines = []
+    if live_feeds:
+        headlines = _dedupe_finance_items(
+            fetch_rss_items(_finance_feed_urls(watchlist), per_feed_limit=2, limit=10)
+        )
     watchlist_cards = []
     macro_cards = []
     market_cards = []
@@ -1283,3 +1285,20 @@ def generate_morning_brief(today: date | None = None) -> Dict[str, Any]:
         return brief
     finally:
         _BRIEF_NOTICES.reset(token)
+
+
+def generate_recovery_brief() -> Dict[str, Any]:
+    """Build from preferences and bundled text with zero provider or feed requests."""
+    today = _current_brief_date()
+    return {
+        "date": today.isoformat(),
+        "daily_quote": [_fallback_daily_note(today)] if _daily_quote_enabled() else [],
+        "news": [],
+        "sports": build_sports_section(live_feeds=False),
+        "finance": build_finance_section(live_feeds=False),
+        "notices": [{
+            "severity": "warn",
+            "title": "Live headlines unavailable",
+            "detail": "Today's full brief was unavailable at delivery time. This edition uses your saved preferences.",
+        }],
+    }
