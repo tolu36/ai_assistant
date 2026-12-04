@@ -3,10 +3,12 @@ import os
 import hashlib
 import uuid
 from datetime import datetime, timezone
+from math import ceil
 from typing import Any, Dict, List
 
 from dateutil import parser as dateutil_parser
 
+from app.services.brief_retention import BRIEF_RETENTION, is_current_brief, utc_now
 from config import DYNAMODB_TABLE_NAME, DYNAMODB_USER_ID, STORAGE_PROVIDER
 
 
@@ -103,7 +105,8 @@ def save_preferences(preferences: Dict[str, List[str]]) -> Dict[str, List[str]]:
 
 
 def save_morning_brief(brief: Dict[str, Any]) -> Dict[str, Any]:
-    created_at = _now()
+    created = utc_now()
+    created_at = created.isoformat()
     brief_id = created_at.replace(":", "").replace(".", "-")
     item = {
         "pk": _pk(),
@@ -112,6 +115,7 @@ def save_morning_brief(brief: Dict[str, Any]) -> Dict[str, Any]:
         "id": brief_id,
         "brief_date": brief.get("date", ""),
         "created_at": created_at,
+        "brief_expires_at": ceil((created + BRIEF_RETENTION).timestamp()),
         "payload_json": json.dumps(brief, sort_keys=True, default=str),
     }
     _table().put_item(Item=item)
@@ -200,20 +204,34 @@ def delete_push_subscription(endpoint: str) -> bool:
 def list_morning_briefs(limit: int = 10) -> List[Dict[str, Any]]:
     from boto3.dynamodb.conditions import Key
 
-    response = _table().query(
-        KeyConditionExpression=Key("pk").eq(_pk()) & Key("sk").begins_with("BRIEF#"),
-        ConsistentRead=True,
-        ScanIndexForward=False,
-        Limit=max(1, min(100, int(limit))),
-    )
-    return [
-        {
-            "id": item.get("id", item["sk"].replace("BRIEF#", "")),
-            "brief_date": item.get("brief_date", ""),
-            "created_at": item.get("created_at", ""),
-        }
-        for item in response.get("Items", [])
-    ]
+    limit = max(1, min(100, int(limit)))
+    cutoff = utc_now() - BRIEF_RETENTION
+    # Brief sort keys start with the UTC creation time. Include the entire
+    # boundary second here and apply the exact timestamp comparison below.
+    first_key = f"BRIEF#{cutoff:%Y-%m-%dT%H%M%S}"
+    key_condition = Key("pk").eq(_pk()) & Key("sk").between(first_key, "BRIEF#~")
+    table = _table()
+    brief_summaries = []
+    pagination = {}
+    while True:
+        response = table.query(
+            KeyConditionExpression=key_condition,
+            ProjectionExpression="sk, id, brief_date, created_at",
+            ConsistentRead=True,
+            ScanIndexForward=False,
+            Limit=limit - len(brief_summaries),
+            **pagination,
+        )
+        for item in response.get("Items", []):
+            if is_current_brief(item.get("created_at"), cutoff):
+                brief_summaries.append({
+                    "id": item.get("id", item["sk"].removeprefix("BRIEF#")),
+                    "brief_date": item.get("brief_date", ""),
+                    "created_at": item["created_at"],
+                })
+        if len(brief_summaries) >= limit or not response.get("LastEvaluatedKey"):
+            return brief_summaries
+        pagination["ExclusiveStartKey"] = response["LastEvaluatedKey"]
 
 
 def get_morning_brief(brief_id: str) -> Dict[str, Any] | None:
@@ -221,7 +239,7 @@ def get_morning_brief(brief_id: str) -> Dict[str, Any] | None:
         Key={"pk": _pk(), "sk": f"BRIEF#{brief_id}"},
         ConsistentRead=True,
     ).get("Item")
-    if not item:
+    if not item or not is_current_brief(item.get("created_at"), utc_now() - BRIEF_RETENTION):
         return None
     return {
         "id": item.get("id", brief_id),

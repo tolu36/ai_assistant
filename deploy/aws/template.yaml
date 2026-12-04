@@ -148,6 +148,9 @@ Resources:
       ProvisionedThroughput:
         ReadCapacityUnits: 1
         WriteCapacityUnits: 1
+      TimeToLiveSpecification:
+        AttributeName: brief_expires_at
+        Enabled: true
 
   AssistantFunction:
     Type: AWS::Serverless::Function

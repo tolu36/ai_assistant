@@ -1,10 +1,10 @@
 import json
 import os
 import sqlite3
-from datetime import datetime, timezone
 from typing import Any, Dict, List
 
 from app.services import dynamodb_store
+from app.services.brief_retention import BRIEF_RETENTION, is_current_brief, utc_now
 from config import BRIEF_HISTORY_DB_PATH
 
 
@@ -41,7 +41,7 @@ def save_morning_brief(
     if db_path is None and dynamodb_store.is_dynamodb_enabled():
         return dynamodb_store.save_morning_brief(brief)
 
-    created_at = datetime.now(timezone.utc).isoformat()
+    created_at = utc_now().isoformat()
     payload_json = json.dumps(brief, sort_keys=True, default=str)
 
     with _connect(db_path) as connection:
@@ -77,10 +77,11 @@ def list_morning_briefs(
             """
             SELECT id, brief_date, created_at
             FROM morning_briefs
+            WHERE created_at > ?
             ORDER BY id DESC
             LIMIT ?
             """,
-            (max(1, min(100, int(limit))),),
+            ((utc_now() - BRIEF_RETENTION).isoformat(), max(1, min(100, int(limit)))),
         ).fetchall()
 
     return [
@@ -112,7 +113,7 @@ def get_morning_brief(
             (sqlite_brief_id,),
         ).fetchone()
 
-    if not row:
+    if not row or not is_current_brief(row[2], utc_now() - BRIEF_RETENTION):
         return None
 
     return {

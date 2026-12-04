@@ -96,6 +96,19 @@ def test_send_morning_brief_still_allows_email_when_enabled(monkeypatch):
     assert result["notification"] == {"status": "sent", "sent": 1}
 
 
+def test_preparation_reuses_the_current_days_saved_brief(monkeypatch):
+    day = aws_lambda.datetime.now(ZoneInfo(aws_lambda.TIMEZONE)).date().isoformat()
+    generate = Mock(return_value={"date": day, "news": ["Synthetic story"]})
+    monkeypatch.setattr(aws_lambda, "generate_morning_brief", generate)
+    monkeypatch.setattr(aws_lambda, "ensure_brief_audio", Mock(return_value={"status": "missing"}))
+
+    first = aws_lambda._prepare_morning_brief()
+    retry = aws_lambda._prepare_morning_brief()
+
+    assert first["history_id"] == retry["history_id"]
+    generate.assert_called_once()
+
+
 @pytest.mark.parametrize("failure", ["missing_key", "disabled", "402", "timeout", "r2_cleanup", "r2_write"])
 def test_preparation_audio_failure_still_delivers_saved_text(monkeypatch, failure):
     day = aws_lambda.datetime.now(ZoneInfo(aws_lambda.TIMEZONE)).date().isoformat()
