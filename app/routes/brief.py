@@ -1,4 +1,4 @@
-from fastapi import APIRouter, BackgroundTasks, HTTPException
+from fastapi import APIRouter, BackgroundTasks, HTTPException, Response
 
 from app.services.brief_audio import (
     brief_audio_status,
@@ -50,15 +50,17 @@ def get_morning_brief(
 
 
 @router.get("/history")
-def get_brief_history(limit: int = 10):
+def get_brief_history(response: Response, limit: int = 10):
+    response.headers["Cache-Control"] = "private, no-store"
     return list_morning_briefs(limit=limit)
 
 
 @router.get("/history/{brief_id}")
-def get_brief_history_item(brief_id: str, include_audio_status: bool = True):
+def get_brief_history_item(brief_id: str, response: Response, include_audio_status: bool = True):
     saved = get_saved_morning_brief(brief_id)
     if not saved:
         raise HTTPException(status_code=404, detail="Morning brief not found.")
+    response.headers["Cache-Control"] = "private, no-store"
     saved.setdefault("brief", {})["history_id"] = saved["id"]
     saved["audio_status"] = (
         brief_audio_status(saved["id"])

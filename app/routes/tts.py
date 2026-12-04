@@ -12,6 +12,8 @@ from app.services.brief_audio import (
     load_brief_audio_manifest,
 )
 from app.services.brief_history import get_morning_brief as get_saved_morning_brief
+from app.services.brief_retention import BRIEF_RETENTION, dynamodb_brief_creation_time, utc_now
+from app.services.dynamodb_store import is_dynamodb_enabled
 from app.services.tts import TextToSpeechError, generate_mistral_speech, tts_status
 
 router = APIRouter()
@@ -38,19 +40,33 @@ def _manifest_with_urls(brief_id: str, manifest: dict) -> dict:
     return response
 
 
+def _require_current_cached_brief(brief_id: str) -> None:
+    # Use the DynamoDB history ID's creation timestamp to avoid a table read
+    # for each cached chunk. Legacy/local IDs need their saved timestamp.
+    created = dynamodb_brief_creation_time(brief_id) if is_dynamodb_enabled() else None
+    if created is not None:
+        current = created > utc_now() - BRIEF_RETENTION
+    else:
+        current = get_saved_morning_brief(brief_id) is not None
+    if not current:
+        raise HTTPException(status_code=404, detail="Morning brief not found.")
+
+
 @router.get("/brief/{brief_id}")
-def get_saved_brief_audio_manifest(brief_id: str):
+def get_saved_brief_audio_manifest(brief_id: str, response: Response):
+    _require_current_cached_brief(brief_id)
     try:
         manifest = load_brief_audio_manifest(brief_id)
     except BriefAudioError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     if not manifest:
         raise HTTPException(status_code=404, detail="Saved audio is not available yet.")
+    response.headers["Cache-Control"] = "private, no-store"
     return _manifest_with_urls(brief_id, manifest)
 
 
 @router.post("/brief/{brief_id}")
-def create_saved_brief_audio(brief_id: str):
+def create_saved_brief_audio(brief_id: str, response: Response):
     saved = get_saved_morning_brief(brief_id)
     if not saved:
         raise HTTPException(status_code=404, detail="Morning brief not found.")
@@ -58,11 +74,13 @@ def create_saved_brief_audio(brief_id: str):
         manifest = generate_brief_audio(saved.get("brief") or {}, brief_id)
     except BriefAudioError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
+    response.headers["Cache-Control"] = "private, no-store"
     return _manifest_with_urls(brief_id, manifest)
 
 
 @router.get("/brief/{brief_id}/{section}/{chunk_index}")
 def get_saved_brief_audio_chunk(brief_id: str, section: str, chunk_index: int):
+    _require_current_cached_brief(brief_id)
     try:
         result = get_brief_audio_chunk(brief_id, section, chunk_index)
     except BriefAudioError as exc:
@@ -71,7 +89,7 @@ def get_saved_brief_audio_chunk(brief_id: str, section: str, chunk_index: int):
         raise HTTPException(status_code=404, detail="Saved audio chunk not found.")
     chunk = result["metadata"]
     headers = {
-        "Cache-Control": "private, max-age=86400",
+        "Cache-Control": "private, no-store",
         "X-Audio-Format": str(chunk.get("response_format", "mp3")),
     }
     if "audio" in result:

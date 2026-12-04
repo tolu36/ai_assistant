@@ -11,7 +11,7 @@ from botocore.exceptions import ClientError, ReadTimeoutError
 from fastapi.testclient import TestClient
 
 from app.main import app
-from app.services import tts
+from app.services import brief_history, tts
 
 from app.services import brief_audio
 
@@ -170,11 +170,11 @@ def test_cleanup_expired_brief_audio_removes_old_object_storage_items(monkeypatc
     now = datetime.now(timezone.utc)
     objects = [
         {
-            "Key": "brief-audio/old/news-001.mp3",
+            "Key": "brief-audio/10/news-001.mp3",
             "LastModified": now - timedelta(days=8),
         },
         {
-            "Key": "brief-audio/new/news-001.mp3",
+            "Key": "brief-audio/15/news-001.mp3",
             "LastModified": now - timedelta(days=2),
         },
     ]
@@ -195,7 +195,7 @@ def test_cleanup_expired_brief_audio_removes_old_object_storage_items(monkeypatc
     result = brief_audio.cleanup_expired_brief_audio(retention_days=7)
 
     assert result == {"deleted": 1, "kept": 1}
-    assert deleted == [("audio-bucket", "brief-audio/old/news-001.mp3")]
+    assert deleted == [("audio-bucket", "brief-audio/10/news-001.mp3")]
 
 
 def test_object_endpoint_url_ignores_bucket_path(monkeypatch):
@@ -208,6 +208,86 @@ def test_object_endpoint_url_ignores_bucket_path(monkeypatch):
         brief_audio._object_endpoint_url()
         == "https://example-account.r2.cloudflarestorage.com"
     )
+
+
+def test_cache_cleanup_uses_brief_creation_time_and_scopes_deletes(monkeypatch):
+    now = datetime(2026, 3, 14, 15, 30, tzinfo=timezone.utc)
+    old = "brief-audio/2026-03-07T153000_0000"
+    recent = "brief-audio/2026-03-07T153000-000001_0000"
+    keys = [
+        f"{old}/manifest.json",
+        f"{old}/news-001.mp3",
+        f"{old}/unrelated.txt",
+        f"{recent}/news-001.mp3",
+        "brief-audio/unrelated/manifest.json",
+        "other/123/manifest.json",
+    ]
+    cache = Mock()
+    cache.list_objects_v2.side_effect = [
+        {"Contents": [{"Key": key, "LastModified": now} for key in keys[:1]],
+         "IsTruncated": True, "NextContinuationToken": "synthetic-page"},
+        {"Contents": [{"Key": key, "LastModified": now} for key in keys[1:]]},
+    ]
+    monkeypatch.setenv("BRIEF_AUDIO_OBJECT_BUCKET", "audio-bucket")
+    monkeypatch.setenv("BRIEF_AUDIO_OBJECT_PREFIX", "brief-audio")
+    monkeypatch.setattr(brief_audio, "_object_client", lambda: cache)
+    monkeypatch.setattr(brief_audio, "utc_now", lambda: now)
+
+    assert brief_audio.cleanup_expired_brief_audio() == {"deleted": 2, "kept": 4}
+    assert [call.kwargs["Key"] for call in cache.delete_object.call_args_list] == keys[:2]
+    assert cache.list_objects_v2.call_args.kwargs["ContinuationToken"] == "synthetic-page"
+    cache.reset_mock()
+    monkeypatch.setenv("BRIEF_AUDIO_OBJECT_PREFIX", "")
+    assert brief_audio.cleanup_expired_brief_audio() == {"deleted": 0, "kept": 0}
+    cache.list_objects_v2.assert_not_called()
+
+
+def test_expired_brief_is_hidden_before_any_audio_access(monkeypatch, tmp_path):
+    monkeypatch.setenv("BRIEF_HISTORY_DB_PATH", str(tmp_path / "history.db"))
+    created = datetime(2026, 3, 7, 15, 30, tzinfo=timezone.utc)
+    now = created
+    monkeypatch.setattr(brief_history, "utc_now", lambda: now)
+    saved = brief_history.save_morning_brief(_sample_brief())
+    client = TestClient(app)
+    text_path = f"/brief/history/{saved['id']}?include_audio_status=false"
+    audio_path = f"/tts/brief/{saved['id']}"
+    manifest = Mock(return_value={"tracks": {}})
+    monkeypatch.setattr("app.routes.tts.load_brief_audio_manifest", manifest)
+    for name in ("get_brief_audio_chunk", "generate_brief_audio"):
+        monkeypatch.setattr("app.routes.tts." + name, Mock(side_effect=AssertionError("Audio accessed")))
+
+    now += timedelta(hours=168, microseconds=-1)
+    assert client.get(text_path).status_code == 200
+    assert len(client.get("/brief/history").json()) == 1
+    assert client.get(audio_path).status_code == 200
+    now += timedelta(microseconds=1)
+    assert client.get(text_path).status_code == 404
+    assert client.get("/brief/history").json() == []
+    assert client.get(audio_path).status_code == 404
+    assert client.get(f"{audio_path}/news/1").status_code == 404
+    assert client.post(audio_path).status_code == 404
+    manifest.assert_called_once_with(str(saved["id"]))
+
+
+def test_dynamodb_audio_uses_the_brief_clock_without_extra_table_reads(monkeypatch):
+    created = datetime(2026, 3, 7, 15, 30, 0, 123456, tzinfo=timezone.utc)
+    now = created + timedelta(hours=168, microseconds=-1)
+    monkeypatch.setenv("STORAGE_PROVIDER", "dynamodb")
+    monkeypatch.setenv("APP_ACCESS_TOKEN", "synthetic-app-token")
+    monkeypatch.setattr("app.routes.tts.utc_now", lambda: now)
+    read = Mock(side_effect=AssertionError("Unexpected DynamoDB read"))
+    monkeypatch.setattr("app.routes.tts.get_saved_morning_brief", read)
+    chunk = Mock(return_value={"audio": b"cached", "metadata": {}})
+    monkeypatch.setattr("app.routes.tts.get_brief_audio_chunk", chunk)
+    client = TestClient(app)
+    client.headers["X-App-Token"] = "synthetic-app-token"
+    url = "/tts/brief/2026-03-07T153000-123456%2B0000/news/1"
+
+    assert client.get(url).content == b"cached"
+    now += timedelta(microseconds=1)
+    assert client.get(url).status_code == 404
+    read.assert_not_called()
+    chunk.assert_called_once()
 
 
 def test_existing_manifest_is_available_without_credentials(monkeypatch, tmp_path):
@@ -267,6 +347,7 @@ def test_legacy_cache_reads_with_no_live_credentials(monkeypatch, tmp_path, obje
         chunk = client.get(url)
         assert chunk.status_code == 200
         assert chunk.headers["content-type"] == "audio/mpeg"
+        assert chunk.headers["cache-control"] == "private, no-store"
         assert chunk.content == files["news-001.mp3"]
     provider.assert_not_called()
 
@@ -333,6 +414,7 @@ def test_corrupt_audio_index_reports_cache_error_without_breaking_history(monkey
     monkeypatch.setattr("app.routes.brief.get_saved_morning_brief", lambda id: {
         "id": id, "brief": {"news": ["Readable synthetic text."]},
     })
+    monkeypatch.setattr("app.routes.tts.get_saved_morning_brief", lambda id: {"id": id})
     client = TestClient(app)
 
     assert client.get("/tts/brief/42").status_code == 503
@@ -348,6 +430,7 @@ def test_text_only_history_bypasses_r2_and_keeps_legacy_status_and_auth(monkeypa
     monkeypatch.setattr("app.routes.brief.get_saved_morning_brief", lambda brief_id: {
         "id": brief_id, "brief": {"news": ["Saved synthetic story."]},
     })
+    monkeypatch.setattr("app.routes.tts.get_saved_morning_brief", lambda id: {"id": id})
     cache = Mock()
     cache.get_object.side_effect = ReadTimeoutError(endpoint_url="https://example.invalid")
     object_client = Mock(return_value=cache)

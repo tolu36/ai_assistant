@@ -3,11 +3,12 @@ import logging
 import os
 import re
 import shutil
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List
 from urllib.parse import urlsplit, urlunsplit
 
+from app.services.brief_retention import BRIEF_RETENTION, dynamodb_brief_creation_time, utc_now
 from app.services.tts import (
     TextToSpeechError,
     generate_mistral_speech,
@@ -31,6 +32,9 @@ from config import (
 LOGGER = logging.getLogger(__name__)
 
 SECTION_ORDER = ("daily_quote", "news", "sports", "finance")
+AUDIO_FILENAME = re.compile(
+    "(?:" + "|".join(SECTION_ORDER) + r")-[0-9]{3,}\.[A-Za-z0-9]+"
+)
 SECTION_LABELS = {
     "daily_quote": "Daily Note",
     "news": "News",
@@ -184,13 +188,15 @@ def _brief_audio_created_at(path: Path) -> datetime:
 
 def cleanup_expired_brief_audio(retention_days: int | None = None) -> Dict[str, int]:
     days = retention_days if retention_days is not None else _retention_days()
-    cutoff_seconds = max(1, int(days)) * 86400
-    now = datetime.now(timezone.utc)
+    now = utc_now()
+    cutoff = now - min(BRIEF_RETENTION, timedelta(days=max(1, int(days))))
 
     if _use_object_storage():
         prefix = _object_prefix()
-        if prefix:
-            prefix = f"{prefix.rstrip('/')}/"
+        if not prefix:
+            LOGGER.warning("Skipped brief audio cleanup because the object prefix is empty")
+            return {"deleted": 0, "kept": 0}
+        prefix += "/"
         deleted = 0
         kept = 0
         continuation_token = None
@@ -202,21 +208,31 @@ def cleanup_expired_brief_audio(retention_days: int | None = None) -> Dict[str, 
                 kwargs["ContinuationToken"] = continuation_token
             response = client.list_objects_v2(**kwargs)
             for item in response.get("Contents", []):
-                last_modified = item.get("LastModified")
-                if not last_modified:
+                key = item["Key"]
+                directory, separator, filename = key.removeprefix(prefix).partition("/")
+                if not (
+                    key.startswith(prefix) and directory and separator
+                    and (filename == "manifest.json" or AUDIO_FILENAME.fullmatch(filename))
+                ):
                     kept += 1
                     continue
-                if last_modified.tzinfo is None:
-                    last_modified = last_modified.replace(tzinfo=timezone.utc)
-                age_seconds = (now - last_modified.astimezone(timezone.utc)).total_seconds()
-                if age_seconds >= cutoff_seconds:
-                    client.delete_object(Bucket=_object_bucket(), Key=item["Key"])
+                created = None
+                # The cache's safe ID replaces '+' with '_'.
+                if directory.endswith("_0000"):
+                    created = dynamodb_brief_creation_time(directory.removesuffix("_0000") + "+0000")
+                if created is None and re.fullmatch(r"[0-9]+", directory):
+                    created = item.get("LastModified")
+                if created is not None and created.tzinfo is None:
+                    created = created.replace(tzinfo=timezone.utc)
+                if created is not None and created <= cutoff:
+                    client.delete_object(Bucket=_object_bucket(), Key=key)
                     deleted += 1
                 else:
                     kept += 1
-            if not response.get("IsTruncated"):
+            next_token = response.get("NextContinuationToken")
+            if not response.get("IsTruncated") or not next_token or next_token == continuation_token:
                 break
-            continuation_token = response.get("NextContinuationToken")
+            continuation_token = next_token
         return {"deleted": deleted, "kept": kept}
 
     root = _base_dir()
@@ -230,8 +246,7 @@ def cleanup_expired_brief_audio(retention_days: int | None = None) -> Dict[str, 
         if not child.is_dir():
             continue
         try:
-            age_seconds = (now - _brief_audio_created_at(child)).total_seconds()
-            if age_seconds >= cutoff_seconds:
+            if _brief_audio_created_at(child) <= cutoff:
                 shutil.rmtree(child)
                 deleted += 1
             else:

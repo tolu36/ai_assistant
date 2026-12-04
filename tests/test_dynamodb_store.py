@@ -1,4 +1,7 @@
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
+from unittest.mock import Mock
+
+from boto3.dynamodb.conditions import ConditionExpressionBuilder
 
 from app.services import brief_history, dynamodb_store, preferences, push_notifications
 
@@ -88,3 +91,66 @@ def test_daily_delivery_receipts_are_scoped_by_day_and_recipient(monkeypatch):
     assert push_notifications.has_delivery_receipt(day, "device")
     assert not push_notifications.has_delivery_receipt(day, "email")
     assert not push_notifications.has_delivery_receipt("2026-05-09", "device")
+
+
+def test_brief_ttl_boundary_keeps_permanent_state(monkeypatch):
+    table = FakeTable()
+    monkeypatch.setattr(dynamodb_store, "_table", lambda: table)
+    created = datetime(2026, 3, 7, 15, 30, 0, 123456, tzinfo=timezone.utc)
+    monkeypatch.setattr(dynamodb_store, "utc_now", lambda: created)
+    saved = dynamodb_store.save_morning_brief({"date": "2026-03-07"})
+    brief_key = (dynamodb_store._pk(), f"BRIEF#{saved['id']}")
+    brief_item = table.items[brief_key]
+    expires = created + timedelta(hours=168)
+    assert type(brief_item["brief_expires_at"]) is int
+    assert brief_item["brief_expires_at"] == int(expires.timestamp()) + 1
+
+    dynamodb_store.save_preferences({"sports_teams": ["synthetic"]})
+    dynamodb_store.save_push_subscription({"endpoint": "https://example.invalid/push"})
+    dynamodb_store.create_proposal("synthetic", {}, [])
+    dynamodb_store.add_constraint("synthetic", "synthetic")
+    dynamodb_store.record_delivery(saved["brief_date"], "synthetic-device")
+    permanent = {sk.split("#")[0]: item for (_, sk), item in table.items.items() if sk != brief_key[1]}
+    assert set(permanent) == {"PREFERENCES", "PUSH_SUBSCRIPTION", "PROPOSAL", "CONSTRAINT", "DELIVERY"}
+    assert all("brief_expires_at" not in item for item in permanent.values())
+
+    monkeypatch.setattr(dynamodb_store, "utc_now", lambda: expires - timedelta(microseconds=1))
+    assert dynamodb_store.get_morning_brief(saved["id"]) == saved
+    monkeypatch.setattr(dynamodb_store, "utc_now", lambda: expires)
+    assert dynamodb_store.get_morning_brief(saved["id"]) is None
+    del brief_item["brief_expires_at"]
+    assert dynamodb_store.get_morning_brief(saved["id"]) is None
+    assert dynamodb_store.has_delivery_receipt(saved["brief_date"], "synthetic-device")
+    assert len(table.items) == 6
+
+
+def test_history_query_paginates_and_excludes_expired_boundary(monkeypatch):
+    now = datetime(2026, 3, 14, 15, 30, 0, 500000, tzinfo=timezone.utc)
+    cutoff = now - timedelta(hours=168)
+    monkeypatch.setattr(dynamodb_store, "utc_now", lambda: now)
+    table = Mock()
+    monkeypatch.setattr(dynamodb_store, "_table", lambda: table)
+    cursor = {"pk": dynamodb_store._pk(), "sk": "BRIEF#2026-03-07T153000-500000+0000"}
+    newer = {"sk": "BRIEF#newer", "created_at": now.isoformat()}
+    recent = {"sk": "BRIEF#recent", "created_at": (cutoff + timedelta(microseconds=1)).isoformat()}
+    table.query.side_effect = [
+        {"Items": [newer], "LastEvaluatedKey": cursor},
+        {"Items": [recent]},
+    ]
+    assert [item["id"] for item in dynamodb_store.list_morning_briefs(2)] == ["newer", "recent"]
+    first, second = (call.kwargs for call in table.query.call_args_list)
+    assert first["Limit"] == 2
+    assert second["Limit"] == 1
+    assert second["ExclusiveStartKey"] == cursor
+    expression = ConditionExpressionBuilder().build_expression(
+        first["KeyConditionExpression"], is_key_condition=True
+    )
+    assert "BRIEF#2026-03-07T153000" in expression.attribute_value_placeholders.values()
+
+    table.query.reset_mock()
+    table.query.side_effect = [
+        {"Items": [{**recent, "created_at": cutoff.isoformat()}], "LastEvaluatedKey": cursor},
+        {"Items": []},
+    ]
+    assert dynamodb_store.list_morning_briefs(1) == []
+    assert table.query.call_count == 2
