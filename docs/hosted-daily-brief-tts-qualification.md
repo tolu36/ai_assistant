@@ -2,11 +2,16 @@
 
 Reviewed December 5, 2026 against baseline `a3f36a66f88405f04b40a76508cfc27b189beec8`. This is a documentation qualification for project-lead review. Account eligibility, live responses, listening quality and end-to-end synthesis times remain unverified.
 
-## Decision
+## Lead decision and qualification results
 
-**Qualify Cloudflare Aura-2 English first, with Draco and Pandora as British voice candidates. Use Cloudflare Aura-1 as the hosted fallback, with Athena and Helios for audition. Keep the existing PWA device voice as the final fallback.** Keep cached audio first, including recordings from the retired provider. Choose Aura-1 up front when the day’s eligible narration fits Aura-1 but exceeds Aura-2’s budget. Both models draw from the same allowance and share a service failure domain. Allow cross-model failover only for a model-specific failure with confirmed remaining budget. A shared outage or exhausted quota goes straight to device speech.
+**Keep hosted audio activation on hold and production synthesis spend at zero.** Full narration remains the requirement. Keep cached audio first and full device narration available, preserve seven-day retention and keep the 9 AM text delivery independent. [Latest lead decision](https://github.com/tolu36/ai_assistant/pull/18#issuecomment-7446066390)
 
-**Qualify a bounded narration, with a go/no-go gate before implementation.** The free allocation can cover about 3,666 Aura-2 or 7,333 Aura-1 characters per UTC day if TTS gets the entire allowance. At 10k and 20k, full-length daily narration exceeds the allowance on both. Groq Orpheus is useful for a short synthetic audition. Its preview status, 200-character requests and free-tier pacing rule it out as the normal hosted fallback. If full personalized briefs at 10k–20k must be narrated verbatim, none of these three qualifies under the current constraints. The lead should decide whether a clearly labeled shorter hosted narration with full device reading available meets the requirement. [Cloudflare pricing](https://developers.cloudflare.com/workers-ai/platform/pricing/) · [Groq Orpheus](https://console.groq.com/docs/text-to-speech/orpheus) · [Groq preview policy](https://console.groq.com/docs/deprecations#preview-models)
+- **Measured volume.** The latest save for each of seven brief dates produced complete cleaned scripts of 7,431 / 8,031 / 8,668 characters (minimum / median / maximum). Conservative public-only scripts were 2,182 / 2,755 / 3,085 characters. [Seven-date measurement](https://github.com/tolu36/ai_assistant/pull/18#issuecomment-7445932535)
+- **Cloudflare and Groq.** Aura-1 and Aura-2 both fit 0 of 7 complete scripts at their published free daily limits. The public-only Aura-1 proposal remains parked. Groq remains unqualified for production. [Hosted activation hold](https://github.com/tolu36/ai_assistant/pull/18#issuecomment-7445968310)
+- **Azure Speech F0. NO-GO.** The recurring 500,000-character quota can cover the observed monthly volume with bounded retries. Microsoft's published paid-tier output rights do not establish permission for the proposed F0 cached playback, and personalized submission requires owner approval. [Azure qualification](https://github.com/tolu36/ai_assistant/pull/18#issuecomment-7446024750)
+- **Piper on the existing Lambda. NO-GO.** The 8,031 and 8,668-character synthetic briefs took 186.96 and 198.49 seconds cold in the local AL2 CPU approximation. The complete 295.55 MiB uncompressed ZIP exceeds the 250 MiB limit. An app-owned offline WASM path on Samsung is feasible for a prototype and awaits a device test. [Draft Piper benchmark PR #19](https://github.com/tolu36/ai_assistant/pull/19)
+
+The following sections record the original hosted-provider research and proposed acceptance gates.
 
 ## What the baseline already provides
 
