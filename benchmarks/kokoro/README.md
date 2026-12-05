@@ -100,3 +100,5 @@ docker run --rm --platform linux/amd64 --network none \
 ```
 
 For a local resource-limit experiment, use Docker with working cgroups before adding `--memory 512m --memory-swap 512m --cpus 0.29`. From inside the container, verify `memory.max` is 536870912 and `cpu.max` is 29000 / 100000 (or an equivalent period and quota). An inspected Docker configuration alone does not establish effective limits.
+
+For the complete Daily Brief follow-up using the pinned Piper runtime, see [Piper feasibility](PIPER.md).
