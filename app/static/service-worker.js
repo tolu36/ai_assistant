@@ -1,9 +1,15 @@
-const CACHE_NAME = "personal-ai-assistant-shell-v14";
+importScripts("/static/cori-assets.js?v=1");
+
+const SHELL_PREFIX = "personal-ai-assistant-shell-";
+const CACHE_NAME = SHELL_PREFIX + "v15";
+const CORI_SHELL_ASSETS = ["/static/cori-assets.js?v=1", CORI_ASSETS.workerPath];
 
 const SHELL_ASSETS = [
   "/",
   "/manifest.webmanifest",
-  "/static/app.js?v=audio-20261203-2",
+  "/static/app.js?v=audio-20261206-1",
+  "/static/cori.js?v=1",
+  ...CORI_SHELL_ASSETS,
   "/static/styles.css",
   "/static/icons/icon-192.png",
   "/static/icons/icon-512.png",
@@ -32,7 +38,7 @@ self.addEventListener("activate", (event) => {
     caches
       .keys()
       .then((keys) =>
-        Promise.all(keys.filter((key) => key !== CACHE_NAME).map((key) => caches.delete(key))),
+        Promise.all(keys.filter((key) => key.startsWith(SHELL_PREFIX) && key !== CACHE_NAME).map((key) => caches.delete(key))),
       )
       .then(() => self.clients.claim()),
   );
@@ -46,6 +52,21 @@ self.addEventListener("fetch", (event) => {
 
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) {
+    return;
+  }
+
+  if (url.pathname.startsWith("/_cori/")) {
+    const name = url.pathname.slice(CORI_ASSETS.base.length);
+    const valid = url.pathname.startsWith(CORI_ASSETS.base) && !url.search &&
+      Object.hasOwn(CORI_ASSETS.files, name);
+    event.respondWith((async () => {
+      if (valid) {
+        const cache = await caches.open(CORI_ASSETS.cacheName);
+        const response = await cache.match(request);
+        if (response) return response;
+      }
+      return new Response(null, { status: 404 });
+    })());
     return;
   }
 
@@ -66,13 +87,28 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  if (url.pathname.startsWith("/static") || SHELL_ASSETS.includes(url.pathname)) {
+  const path = url.pathname + url.search;
+  if (CORI_SHELL_ASSETS.includes(path)) {
+    event.respondWith((async () => {
+      const cache = await caches.open(CACHE_NAME);
+      const cached = await cache.match(request);
+      if (cached) return cached;
+      const response = await fetch(request);
+      if (response.ok) await cache.put(request, response.clone());
+      return response;
+    })());
+    return;
+  }
+
+  if (url.pathname.startsWith("/static") || SHELL_ASSETS.includes(path)) {
     event.respondWith(
       caches.match(request).then((cached) => {
         return fetch(request)
           .then((response) => {
-            const copy = response.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put(request, copy));
+            if (response.ok) {
+              const copy = response.clone();
+              caches.open(CACHE_NAME).then((cache) => cache.put(request, copy));
+            }
             return response;
           })
           .catch(() => cached);

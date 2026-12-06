@@ -27,7 +27,7 @@ async function until(predicate) {
   assert.fail("Expected playback transition did not happen.");
 }
 
-function makeApp(t, { voices = [network, british], speakSupported = true, fetchResponse, search = "" } = {}) {
+function makeApp(t, { voices = [network, british], speakSupported = true, fetchResponse, search = "", cori } = {}) {
   const requests = [];
   const audios = [];
   const utterances = [];
@@ -87,7 +87,7 @@ function makeApp(t, { voices = [network, british], speakSupported = true, fetchR
   }
   let nextBlob = 0;
   const context = createContext({
-    window,
+    window, cori,
     document: { getElementById: element, createElement: () => makeElement() },
     localStorage: {
       getItem: (key) => storage.get(key),
@@ -381,3 +381,57 @@ for (const entryPoint of ["notification", "history"]) {
     assert.equal(app.element("read-status").textContent, "Finished.");
   });
 }
+
+
+test("saved audio plays first and Cori falls back locally for only the unplayed text", async (t) => {
+  const calls = [];
+  let disposed = 0;
+  const cori = {
+    optedIn: () => true,
+    open: () => ({ dispose: () => { disposed++; } }),
+    play(_run, chunks) {
+      calls.push(...chunks);
+      return { done: Promise.resolve(["Only the unread part."]) };
+    },
+  };
+  const app = makeApp(t, {
+    cori,
+    fetchResponse: (url) => url === "/tts/brief/42" ? json(manifest) : mp3(),
+  });
+  app.change("read-voice", "online");
+  app.open();
+  const finished = app.click("read-play");
+  await until(() => app.audios.length === 1);
+  assert.deepEqual(calls, []);
+  app.audios[0].onended();
+  await until(() => app.audios.length === 2);
+  app.audios[1].onended();
+  await until(() => app.utterances.length === 1);
+  assert.deepEqual(calls, ["Sports. A synthetic match."]);
+  assert.equal(app.utterances[0].text, "Only the unread part.");
+  assert.equal(app.utterances[0].voice, british);
+  app.utterances[0].onend();
+  await finished;
+  assert.equal(disposed, 1);
+});
+
+test("stopping Cori cancels buffered sound and prevents late device fallback", async (t) => {
+  const pending = deferred();
+  let stopped = 0;
+  let disposed = 0;
+  const cori = {
+    optedIn: () => true,
+    open: () => ({ dispose: () => { disposed++; } }),
+    play: () => ({ done: pending.promise, cancel: () => { stopped++; } }),
+  };
+  const app = makeApp(t, { cori });
+  app.open();
+  const finished = app.click("read-play");
+  await until(() => app.evaluate("readSession?.media != null"));
+  app.click("read-stop");
+  pending.resolve(["A stale chunk."]);
+  await finished;
+  assert.equal(stopped, 1);
+  assert.equal(disposed, 1);
+  assert.equal(app.utterances.length, 0);
+});
