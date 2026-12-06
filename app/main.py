@@ -76,3 +76,16 @@ def read_service_worker():
         media_type="application/javascript",
         headers={"Cache-Control": "no-cache"},
     )
+
+
+@app.get("/cori-worker.js", include_in_schema=False)
+def read_cori_worker():
+    return FileResponse(
+        "app/static/cori-worker.js",
+        media_type="application/javascript",
+        headers={
+            "Content-Security-Policy": (
+                "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'"
+            ),
+        },
+    )

@@ -49,6 +49,14 @@
           Device voice
           <select id="read-voice" aria-describedby="read-availability"></select>
         </label>
+        <div class="button-row">
+          <label class="compact-control"><input id="read-cori" type="checkbox" disabled> Use Cori on this device</label>
+          <button id="cori-download" type="button" disabled>Download Cori</button>
+          <button id="cori-remove" type="button" disabled>Remove Cori</button>
+        </div>
+        <div id="cori-status" class="read-status" role="status">Built-in speech is available while Cori is set up.</div>
+        <a href="https://github.com/tolu36/ai_assistant/blob/main/docs/cori-pwa.md#delivery-rights-and-operating-cost"
+          target="_blank" rel="noopener noreferrer">Cori voice credits and download details</a>
         <div id="read-availability" class="read-status"></div>
         <div id="read-status" class="read-status" aria-live="polite"></div>
       </div>
@@ -130,6 +138,8 @@
     </details>
   </main>
 
-  <script src="/static/app.js?v=audio-20261203-2"></script>
+  <script src="/static/cori-assets.js?v=1"></script>
+  <script src="/static/cori.js?v=1"></script>
+  <script src="/static/app.js?v=audio-20261206-1"></script>
 </body>
 </html>

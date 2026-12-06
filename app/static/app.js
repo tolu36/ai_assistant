@@ -361,6 +361,7 @@ const readVoiceStorageKey = "personal_ai_assistant_read_voice";
 let readSession = null;
 let readCache = null;
 let readVoices = [];
+let reportCoriFailure;
 
 function readRate() {
   return Number(byId("read-rate").value) || 1;
@@ -508,6 +509,7 @@ function stopSpeech(showStatus = true) {
   readSession = null;
   previous?.controller.abort();
   previous?.media?.cancel();
+  previous?.cori?.dispose();
   if (previous && readCache?.pending) {
     readCache.controller.abort();
     readCache = { ...readCache, controller: new AbortController(), state: "missing", pending: null };
@@ -691,13 +693,29 @@ async function playReadSection(session, section, text, track, cache) {
       return true;
     } catch {
       if (!readIsActive(session)) return true;
-      // The manifest has no text offsets, so device speech restarts only this section.
-      setReadStatus("Saved audio interrupted. Trying the device voice.");
+      // Saved audio has no text offsets, so the next voice restarts this section.
+      setReadStatus("Saved audio interrupted. Trying another voice.");
     }
   }
-  if (!text || !session.voice) return false;
+  if (!text) return false;
+  let chunks = splitDeviceText(text);
+  if (session.cori) {
+    const first = splitDeviceText(chunks[0], 90);
+    const playback = cori.play(session.cori, [...first, ...chunks.slice(1)], readRate(), setPlaybackStatus);
+    session.media = playback;
+    const remaining = await playback.done;
+    if (!readIsActive(session) || !remaining) return true;
+    session.media = null;
+    if (!remaining.length) return true;
+    chunks = remaining;
+    session.cori.dispose();
+    session.cori = null;
+    reportCoriFailure?.();
+    setReadStatus("Cori interrupted. Continuing with built-in speech.");
+  }
+  if (!session.voice) return false;
   try {
-    for (const chunk of splitDeviceText(text)) {
+    for (const chunk of chunks) {
       await playDeviceChunk(session, chunk);
       if (!readIsActive(session)) return true;
     }
@@ -721,6 +739,15 @@ async function playSpeech() {
     return;
   }
   const session = { controller: new AbortController(), voice: selectedReadVoice(), media: null };
+  // Cori consumes only the current saved brief, as authorized by the existing app.
+  if (cache && parts.some(({ text }) => text) && typeof cori !== "undefined") {
+    try {
+      session.cori = cori.open();
+    } catch {
+      reportCoriFailure?.();
+    }
+    if (cori.optedIn() && !session.voice?.localService) session.voice = localReadVoice();
+  }
   readSession = session;
   let manifest = null;
   if (cache && audioSupported() && (cache.manifest || window.navigator?.onLine !== false)) {
@@ -1549,6 +1576,7 @@ byId("read-voice").addEventListener("change", (event) => {
 byId("read-stop").addEventListener("click", () => stopSpeech());
 byId("read-rate").addEventListener("input", updateReadRateLabel);
 byId("enable-notifications").addEventListener("click", enableNotifications);
+window.addEventListener("pagehide", () => stopSpeech(false));
 window.addEventListener("beforeunload", () => {
   stopSpeech(false);
   readCache?.controller.abort();
@@ -1570,6 +1598,13 @@ function registerServiceWorker() {
 
 async function init() {
   initReadAloud();
+  if (typeof cori !== "undefined") {
+    reportCoriFailure = cori.init({
+      optIn: byId("read-cori"), download: byId("cori-download"),
+      remove: byId("cori-remove"), status: byId("cori-status"),
+      stop: () => stopSpeech(false),
+    });
+  }
   registerServiceWorker();
   await Promise.allSettled([
     loadPreferences(),

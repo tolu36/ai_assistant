@@ -39,6 +39,18 @@ def test_public_shell_does_not_require_token(monkeypatch):
     assert response.status_code == 200
 
 
+def test_cori_worker_is_public_and_its_connections_are_same_origin(monkeypatch):
+    monkeypatch.setenv("APP_ACCESS_TOKEN", "test-token")
+
+    worker = client.get("/cori-worker.js?v=cori-medium-v1")
+
+    assert worker.status_code == 200
+    assert worker.headers["content-type"].startswith("application/javascript")
+    assert "connect-src 'self'" in worker.headers["content-security-policy"]
+    assert client.get("/_cori/cori-medium-v1/cori.onnx").status_code == 404
+    assert client.get("/brief/history/42").status_code == 401
+
+
 @pytest.fixture
 def hosted_config(monkeypatch, tmp_path):
     monkeypatch.setenv("SECRETS_PROVIDER", "ssm")
