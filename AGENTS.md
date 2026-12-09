@@ -1,21 +1,18 @@
-# Agent instructions
+# AI Assistant development instructions
 
-## Mission
-Maintain the single-user AI Assistant / Daily Brief: reliable scheduled news and finance briefs and usable narration at low cost. Preserve the existing working architecture; do not turn maintenance into a redesign.
+Maintain the single-user AI Assistant / Daily Brief. Keep scheduled news and finance briefs reliable, narration usable, and operating costs low. Reuse the existing architecture and keep changes within the owner's requested scope.
 
-## Working rules (all routine development)
-- Deliver the owner's requested outcome with the smallest maintainable change. Reuse existing code and infrastructure. Do not expand scope, introduce speculative abstractions, or open follow-up issues unasked.
-- One coding agent owns investigation, implementation and verification end to end. Make routine implementation decisions independently. Plan briefly only for complex work; do not require separate planning, review-target, acceptance, or evidence-recording PRs.
-- Match verification to actual risk: reproduce a bug and verify its fix; run relevant tests and existing required CI. Add regression tests for meaningful failures. Do not repeat successful checks without a relevant change or contradictory evidence. A docs-only change needs a content check, not a manual app test campaign.
-- Independent review is not routine. Use deeper checks for material security, privacy, financial correctness, data-loss or irreversible changes. Do not block delivery on speculative or cosmetic findings.
-- Update existing documentation only when behaviour, setup, architecture or maintenance materially changes. Do not automatically produce session records or ask the owner to relay agent handoffs.
-- Work within existing authorization. Ask only for genuine blockers, material scope changes, new spending, access expansion, destructive operations or production actions not already authorized. Never expose secrets or weaken security to avoid approval.
-- Done means requested behaviour works, proportionate verification passes, no known material regression remains, and required authorized deployment is complete. Accept ordinary owner usability confirmation unless contradictory evidence exists. Report actual changes, checks and real blockers briefly, then stop. Do not create a new milestone or requalify accepted work.
+## Development
+
+- One coding agent owns investigation, implementation and verification. Make routine decisions independently. Use external documentation or tools when they resolve a concrete uncertainty.
+- Match verification to the change. Run relevant tests and applicable required CI checks for code changes. Add regression coverage for meaningful defects. For instruction-only edits, verify the instructions themselves.
+- Use the [implementation review skill](.agents/skills/implementation-review/SKILL.md) only when explicitly requested or when a change introduces material security, privacy or data-loss risk.
+- Accept ordinary owner confirmation that a feature works on their phone. Evaluate perceived voice quality when the task involves narration quality.
+- Update documentation when behavior, setup or maintenance materially changes. Briefly report what changed, what was verified and any blocker, then stop.
 
 ## Project safeguards
-- Preserve scheduled brief delivery, existing deterministic fallback, authenticated private routes and data isolation. Provider failures must not prevent ordinary brief delivery; preserve deduplication and current device preferences.
-- Keep existing Cloudflare/Groq text provider configuration and provider-independent audio, including device speech and Cori, unless the owner requests a change. Do not restore Mistral or add a paid provider without approval.
-- Preserve the existing seven-day retention policy for saved briefs and cached audio. Do not introduce database backups, new infrastructure, schedules or services without approval.
-- Never expose credentials, private watchlists or private account data in public responses, logs or hosted model requests. Test authentication changes and data-retention changes proportionately.
-- Preserve existing AWS and hosting permissions. Deployment, new spending and access expansion require owner authorization unless already explicitly covered. Do not create additional staging or acceptance work when a simpler authorized deployment and smoke check suffice.
-- When the owner confirms a feature works on their phone, accept ordinary usability verification. Further narration research is a separate task only when requested; assess perceived voice quality, not just technical playback.
+
+- Preserve the scheduled delivery time, brief deduplication, device preferences and deterministic fallback. Provider failures must leave ordinary brief delivery working.
+- Preserve the existing Cloudflare and Groq text configuration and provider-independent narration, including device speech and Cori where available. Get owner approval before restoring Mistral, adding a paid provider, or expanding distribution of voice assets. Respect redistribution terms.
+- Preserve authenticated private routes, data isolation and the seven-day retention policy for saved briefs and cached audio. Never expose credentials, private watchlists or private account data in public output, logs or hosted model requests. Keep secrets, brokerage data and other private user data out of third-party MCP tools unless explicitly approved.
+- Preserve existing AWS and hosting permissions. Get owner authorization before production actions, new spending, access expansion, destructive operations, or adding database backups, infrastructure, schedules or services, unless the action is already explicitly authorized.
