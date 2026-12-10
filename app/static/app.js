@@ -361,6 +361,7 @@ const readVoiceStorageKey = "personal_ai_assistant_read_voice";
 let readSession = null;
 let readCache = null;
 let readVoices = [];
+let reportAnnaFailure;
 let reportCoriFailure;
 
 function readRate() {
@@ -509,7 +510,7 @@ function stopSpeech(showStatus = true) {
   readSession = null;
   previous?.controller.abort();
   previous?.media?.cancel();
-  previous?.cori?.dispose();
+  for (const voice of previous?.localVoices ?? []) voice.run?.dispose();
   if (previous && readCache?.pending) {
     readCache.controller.abort();
     readCache = { ...readCache, controller: new AbortController(), state: "missing", pending: null };
@@ -699,19 +700,20 @@ async function playReadSection(session, section, text, track, cache) {
   }
   if (!text) return false;
   let chunks = splitDeviceText(text);
-  if (session.cori) {
-    const first = splitDeviceText(chunks[0], 90);
-    const playback = cori.play(session.cori, [...first, ...chunks.slice(1)], readRate(), setPlaybackStatus);
+  for (const voice of session.localVoices) {
+    if (!voice.run) continue;
+    if (voice.name === "Cori") chunks = [...splitDeviceText(chunks[0], 90), ...chunks.slice(1)];
+    const playback = voice.engine.play(voice.run, chunks, readRate(), setPlaybackStatus);
     session.media = playback;
     const remaining = await playback.done;
     if (!readIsActive(session) || !remaining) return true;
     session.media = null;
     if (!remaining.length) return true;
     chunks = remaining;
-    session.cori.dispose();
-    session.cori = null;
-    reportCoriFailure?.();
-    setReadStatus("Cori interrupted. Continuing with built-in speech.");
+    voice.run.dispose();
+    voice.run = null;
+    voice.reportFailure?.();
+    setReadStatus(`${voice.name} interrupted. Trying fallback speech.`);
   }
   if (!session.voice) return false;
   try {
@@ -738,15 +740,25 @@ async function playSpeech() {
     setReadStatus("Load a brief before using read aloud.", "error");
     return;
   }
-  const session = { controller: new AbortController(), voice: selectedReadVoice(), media: null };
-  // Cori consumes only the current saved brief, as authorized by the existing app.
-  if (cache && parts.some(({ text }) => text) && typeof cori !== "undefined") {
-    try {
-      session.cori = cori.open();
-    } catch {
-      reportCoriFailure?.();
+  const session = {
+    controller: new AbortController(), voice: selectedReadVoice(), media: null, localVoices: [],
+  };
+  // Local models narrate the current saved brief and do not receive other app data.
+  if (cache && parts.some(({ text }) => text)) {
+    const voices = [
+      { name: "Anna", engine: typeof anna === "undefined" ? null : anna, reportFailure: reportAnnaFailure },
+      { name: "Cori", engine: typeof cori === "undefined" ? null : cori, reportFailure: reportCoriFailure },
+    ];
+    for (const voice of voices) {
+      if (!voice.engine?.optedIn()) continue;
+      if (!session.voice?.localService) session.voice = localReadVoice();
+      try {
+        const run = voice.engine.open();
+        if (run) session.localVoices.push({ ...voice, run });
+      } catch {
+        voice.reportFailure?.();
+      }
     }
-    if (cori.optedIn() && !session.voice?.localService) session.voice = localReadVoice();
   }
   readSession = session;
   let manifest = null;
@@ -1598,6 +1610,13 @@ function registerServiceWorker() {
 
 async function init() {
   initReadAloud();
+  if (typeof anna !== "undefined") {
+    reportAnnaFailure = anna.init({
+      optIn: byId("read-anna"), download: byId("anna-download"),
+      remove: byId("anna-remove"), status: byId("anna-status"),
+      stop: () => stopSpeech(false),
+    });
+  }
   if (typeof cori !== "undefined") {
     reportCoriFailure = cori.init({
       optIn: byId("read-cori"), download: byId("cori-download"),

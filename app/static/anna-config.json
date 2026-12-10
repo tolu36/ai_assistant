@@ -1,0 +1,52 @@
+{
+  "flow_lm": {
+    "d_model": 512,
+    "num_heads": 8,
+    "num_layers": 8,
+    "dim_feedforward": 512,
+    "max_period": 10000,
+    "n_bins": 4000,
+    "lut_dim": 512,
+    "flow_dim": 192,
+    "flow_depth": 4,
+    "flow_type": "drifting",
+    "ldim": 32,
+    "z_dim": 64,
+    "attn_dim": null,
+    "num_kv_heads": null
+  },
+  "mimi": {
+    "channels": 1,
+    "sample_rate": 24000,
+    "frame_rate": 12.5,
+    "dimension": 128,
+    "decoder_dimension": 128,
+    "inner_dim": 32,
+    "quantizer_dimension": 32,
+    "quantizer_output_dimension": 128,
+    "compress": 2,
+    "dilation_base": 2,
+    "kernel_size": 3,
+    "last_kernel_size": 3,
+    "n_filters": 32,
+    "n_residual_layers": 1,
+    "ratios": [
+      6,
+      5,
+      4
+    ],
+    "residual_kernel_size": 3,
+    "transformer_context": 50,
+    "transformer_d_model": 128,
+    "transformer_dim_feedforward": 384,
+    "transformer_layer_scale": 0.01,
+    "transformer_num_heads": 4,
+    "transformer_num_layers": 12,
+    "transformer_max_period": 10000
+  },
+  "lsd_decode_steps": 1,
+  "eos_threshold": -1.0,
+  "languages": [
+    "en"
+  ]
+}

@@ -1,14 +1,17 @@
-importScripts("/static/cori-assets.js?v=1");
+importScripts("/static/cori-assets.js?v=1", "/static/anna-assets.js?v=1");
 
 const SHELL_PREFIX = "personal-ai-assistant-shell-";
-const CACHE_NAME = SHELL_PREFIX + "v15";
+const CACHE_NAME = SHELL_PREFIX + "v16";
 const CORI_SHELL_ASSETS = ["/static/cori-assets.js?v=1", CORI_ASSETS.workerPath];
 
 const SHELL_ASSETS = [
   "/",
   "/manifest.webmanifest",
-  "/static/app.js?v=audio-20261206-1",
-  "/static/cori.js?v=1",
+  "/static/app.js?v=audio-20261210-1",
+  "/static/cori.js?v=2",
+  "/static/anna-assets.js?v=1",
+  "/static/anna.js?v=1",
+  "/static/anna-config.json?v=1",
   ...CORI_SHELL_ASSETS,
   "/static/styles.css",
   "/static/icons/icon-192.png",
@@ -55,13 +58,15 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  if (url.pathname.startsWith("/_cori/")) {
-    const name = url.pathname.slice(CORI_ASSETS.base.length);
-    const valid = url.pathname.startsWith(CORI_ASSETS.base) && !url.search &&
-      Object.hasOwn(CORI_ASSETS.files, name);
+  const voice = url.pathname.startsWith("/_anna/") ? ANNA_ASSETS :
+    url.pathname.startsWith("/_cori/") ? CORI_ASSETS : null;
+  if (voice) {
+    const name = url.pathname.slice(voice.base.length);
+    const valid = url.pathname.startsWith(voice.base) && !url.search &&
+      Object.hasOwn(voice.files, name);
     event.respondWith((async () => {
       if (valid) {
-        const cache = await caches.open(CORI_ASSETS.cacheName);
+        const cache = await caches.open(voice.cacheName);
         const response = await cache.match(request);
         if (response) return response;
       }

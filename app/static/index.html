@@ -50,7 +50,15 @@
           <select id="read-voice" aria-describedby="read-availability"></select>
         </label>
         <div class="button-row">
-          <label class="compact-control"><input id="read-cori" type="checkbox" disabled> Use Cori on this device</label>
+          <label class="compact-control"><input id="read-anna" type="checkbox" disabled> Use Anna on this device</label>
+          <button id="anna-download" type="button" disabled>Download Anna</button>
+          <button id="anna-remove" type="button" disabled>Remove Anna</button>
+        </div>
+        <div id="anna-status" class="read-status" role="status">Download Anna once to use it for Daily Briefs.</div>
+        <a href="https://huggingface.co/kyutai/pocket-tts-without-voice-cloning/tree/0fc18535ef60b43603130f82832a2b6dbbe6b04b"
+          target="_blank" rel="noopener noreferrer">Anna voice credits and license</a>
+        <div class="button-row">
+          <label class="compact-control"><input id="read-cori" type="checkbox" disabled> Use Cori when Anna is unavailable</label>
           <button id="cori-download" type="button" disabled>Download Cori</button>
           <button id="cori-remove" type="button" disabled>Remove Cori</button>
         </div>
@@ -139,7 +147,9 @@
   </main>
 
   <script src="/static/cori-assets.js?v=1"></script>
-  <script src="/static/cori.js?v=1"></script>
-  <script src="/static/app.js?v=audio-20261206-1"></script>
+  <script src="/static/cori.js?v=2"></script>
+  <script src="/static/anna-assets.js?v=1"></script>
+  <script src="/static/anna.js?v=1"></script>
+  <script src="/static/app.js?v=audio-20261210-1"></script>
 </body>
 </html>

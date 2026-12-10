@@ -1,6 +1,4 @@
-/* global CORI_ASSETS */
-const cori = (() => {
-  const preference = "personal_ai_assistant_read_cori";
+function createLocalVoice({ assets, name, preference, createEngine }) {
   let installed = false;
   let needsRepair = false;
   let busy = false;
@@ -11,7 +9,7 @@ const cori = (() => {
   }
 
   async function cachedFile(cache, name, [, size, hash]) {
-    const response = await cache.match(CORI_ASSETS.base + name);
+    const response = await cache.match(assets.base + name);
     return response?.headers.get("Content-Length") === String(size) &&
       response.headers.get("X-Voice-SHA256") === hash;
   }
@@ -46,13 +44,13 @@ const cori = (() => {
 
   async function clearVoiceCaches(keep) {
     const keys = await caches.keys();
-    await Promise.all(keys.filter((key) => key.startsWith(CORI_ASSETS.cachePrefix) && key !== keep)
+    await Promise.all(keys.filter((key) => key.startsWith(assets.cachePrefix) && key !== keep)
       .map((key) => caches.delete(key)));
   }
 
   async function install(cache, progress) {
     let received = 0;
-    for (const [name, file] of Object.entries(CORI_ASSETS.files)) {
+    for (const [name, file] of Object.entries(assets.files)) {
       const [url, size, hash, type] = file;
       if (!await cachedFile(cache, name, file)) {
         const response = await fetch(url, {
@@ -60,11 +58,13 @@ const cori = (() => {
           signal: AbortSignal.timeout(180000),
         });
         const bytes = await verifiedBody(response, size, hash);
-        await cache.put(CORI_ASSETS.base + name, new Response(bytes, {
-          headers: {
-            "Content-Type": type, "Content-Length": String(size), "X-Voice-SHA256": hash,
-          },
-        }));
+        const headers = new Headers({
+          "Content-Type": type, "Content-Length": String(size), "X-Voice-SHA256": hash,
+        });
+        if (assets.base + name === assets.workerPath) {
+          headers.set("Content-Security-Policy", "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'");
+        }
+        await cache.put(assets.base + name, new Response(bytes, { headers }));
       }
       received += size;
       progress(received);
@@ -72,29 +72,29 @@ const cori = (() => {
   }
 
   function init({ optIn, download, remove, status, stop }) {
-    const size = Math.ceil(CORI_ASSETS.totalBytes / 1e6);
+    const size = Math.ceil(assets.totalBytes / 1e6);
     const controller = () => navigator.serviceWorker.controller;
     function show(message) {
       optIn.disabled = busy || (!optIn.checked && (!installed || !controller() || needsRepair));
       download.disabled = busy || !controller() || (installed && !needsRepair);
-      download.textContent = needsRepair ? "Repair Cori download" : `Download Cori (${size} MB)`;
+      download.textContent = needsRepair ? `Repair ${name} download` : `Download ${name} (${size} MB)`;
       remove.disabled = busy;
       status.textContent = message ??
         (!controller() ? "Waiting for app setup. Built-in speech is available."
-          : needsRepair ? "Cori could not start. Built-in speech is available. Repair the download to try again."
-          : installed ? "Cori is ready on this device."
-          : "Download Cori once to play new briefs locally. Built-in speech is available.");
+          : needsRepair ? `${name} could not start. Fallback speech is available. Repair the download to try again.`
+          : installed ? `${name} is ready on this device.`
+          : `Download ${name} once to play briefs on this device.`);
     }
 
     if (!available()) {
-      status.textContent = "Cori is unsupported in this browser. Built-in speech is available.";
+      status.textContent = `${name} is unsupported in this browser. Fallback speech is available.`;
       return;
     }
     optIn.checked = localStorage.getItem(preference) === "yes";
 
     async function refresh() {
-      const cache = await caches.open(CORI_ASSETS.cacheName);
-      for (const [name, file] of Object.entries(CORI_ASSETS.files)) {
+      const cache = await caches.open(assets.cacheName);
+      for (const [name, file] of Object.entries(assets.files)) {
         if (!await cachedFile(cache, name, file)) {
           installed = false;
           return;
@@ -110,7 +110,7 @@ const cori = (() => {
       show();
       let message;
       try {
-        if (navigator.locks) await navigator.locks.request(CORI_ASSETS.cacheName, task);
+        if (navigator.locks) await navigator.locks.request(assets.cacheName, task);
         else await task();
         await refresh();
       } catch {
@@ -129,21 +129,21 @@ const cori = (() => {
     });
     download.addEventListener("click", () => mutate(async () => {
       if (needsRepair) {
-        await caches.delete(CORI_ASSETS.cacheName);
+        await caches.delete(assets.cacheName);
         needsRepair = false;
       }
-      const cache = await caches.open(CORI_ASSETS.cacheName);
+      const cache = await caches.open(assets.cacheName);
       await install(cache, (bytes) => show(`Verified ${(bytes / 1e6).toFixed(1)} of ${size} MB…`));
-      await clearVoiceCaches(CORI_ASSETS.cacheName);
+      await clearVoiceCaches(assets.cacheName);
       localStorage.setItem(preference, "yes");
       optIn.checked = true;
-    }, "Cori download is incomplete. Try again or use built-in speech."));
+    }, `${name} download is incomplete. Try again or use fallback speech.`));
     remove.addEventListener("click", () => mutate(async () => {
       await clearVoiceCaches();
       localStorage.removeItem(preference);
       optIn.checked = false;
       needsRepair = false;
-    }, "Cori downloads could not be removed. Try again."));
+    }, `${name} downloads could not be removed. Try again.`));
     const update = () => {
       if (busy) return;
       void refresh().then(() => { if (!busy) show(); }, () => {
@@ -158,16 +158,16 @@ const cori = (() => {
   }
 
   function workerClient() {
-    const worker = new Worker(CORI_ASSETS.workerPath);
+    const worker = new Worker(assets.workerPath);
     let finish;
     let disposed = false;
     worker.onmessage = ({ data }) => finish?.(data.error ? new Error(data.error) : null, data);
-    worker.onerror = () => finish?.(new Error("Cori worker failed."));
+    worker.onerror = () => finish?.(new Error(`${name} worker failed.`));
     worker.onmessageerror = worker.onerror;
 
     function send(request, text) {
       return new Promise((resolve, reject) => {
-        const timer = setTimeout(() => finish(new Error("Cori worker timed out.")), 25000);
+        const timer = setTimeout(() => finish(new Error(`${name} worker timed out.`)), 25000);
         finish = (error, value) => {
           finish = null;
           clearTimeout(timer);
@@ -186,12 +186,12 @@ const cori = (() => {
     return {
       async generate(text) {
         await ready;
-        if (disposed) throw new Error("Cori worker stopped.");
+        if (disposed) throw new Error(`${name} worker stopped.`);
         return send("generate", text);
       },
       dispose() {
         disposed = true;
-        finish?.(new Error("Cori worker stopped."));
+        finish?.(new Error(`${name} worker stopped.`));
         worker.terminate();
       },
     };
@@ -212,7 +212,7 @@ const cori = (() => {
       context,
       activated,
       generate(text) {
-        engine ??= workerClient();
+        engine ??= createEngine ? createEngine() : workerClient();
         return engine.generate(text);
       },
       dispose() {
@@ -238,7 +238,7 @@ const cori = (() => {
     let end = 0;
     let resolve;
     const done = new Promise((settle) => { resolve = settle; });
-    const playing = () => status("speaking", "Reading with Cori locally.");
+    const playing = () => status("speaking", `Reading with ${name} locally.`);
 
     function finish(remaining, cancel = false) {
       if (closed) return;
@@ -294,7 +294,7 @@ const cori = (() => {
       }
     }
 
-    status("loading", "Preparing Cori locally…");
+    status("loading", `Preparing ${name} locally…`);
     void run.activated.then((ready) => {
       if (closed) return;
       if (ready) return pump();
@@ -321,7 +321,7 @@ const cori = (() => {
           } else {
             paused = true;
             await context.suspend();
-            if (!closed) status("paused", "Cori paused.");
+            if (!closed) status("paused", `${name} paused.`);
           }
         } catch {
           finish(chunks.slice(completed), true);
@@ -332,5 +332,11 @@ const cori = (() => {
     };
   }
 
-  return { init, optedIn, open, play };
-})();
+  return { name, init, optedIn, open, play };
+}
+
+const cori = createLocalVoice({
+  assets: typeof CORI_ASSETS === "undefined" ? undefined : CORI_ASSETS,
+  name: "Cori",
+  preference: "personal_ai_assistant_read_cori",
+});
