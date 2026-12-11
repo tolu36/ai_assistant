@@ -1,0 +1,10 @@
+{
+  "Rules": [
+    {
+      "ID": "skillforge-expire-superseded-backups",
+      "Status": "Enabled",
+      "Filter": { "Prefix": "skillforge/backups/v1/" },
+      "NoncurrentVersionExpiration": { "NoncurrentDays": 1 }
+    }
+  ]
+}

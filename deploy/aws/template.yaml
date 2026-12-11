@@ -6,6 +6,10 @@ Parameters:
   AppName:
     Type: String
     Default: personal-ai-assistant
+  SkillForgeBackupBucket:
+    Type: String
+    Default: ""
+    Description: Existing private S3 bucket with the SkillForge backup lifecycle rule. Leave empty to disable.
   SsmParameterPrefix:
     Type: String
     Default: /personal-ai-assistant/prod
@@ -121,6 +125,9 @@ Parameters:
     Default: ""
     Description: Optional VAPID subject, for example mailto:you@example.com.
 
+Conditions:
+  SkillForgeBackupEnabled: !Not [!Equals [!Ref SkillForgeBackupBucket, ""]]
+
 Globals:
   Function:
     Runtime: python3.11
@@ -174,6 +181,7 @@ Resources:
             - POST
       Environment:
         Variables:
+          SKILLFORGE_BACKUP_BUCKET: !Ref SkillForgeBackupBucket
           STORAGE_PROVIDER: dynamodb
           SECRETS_PROVIDER: ssm
           SSM_PARAMETER_PREFIX: !Ref SsmParameterPrefix
@@ -212,6 +220,15 @@ Resources:
           PUSH_NOTIFICATIONS_ENABLED: "true"
           PUSH_VAPID_SUBJECT: !Ref PushVapidSubject
       Policies:
+        - !If
+          - SkillForgeBackupEnabled
+          - Statement:
+              - Effect: Allow
+                Action:
+                  - s3:GetObject
+                  - s3:PutObject
+                Resource: !Sub "arn:${AWS::Partition}:s3:::${SkillForgeBackupBucket}/skillforge/backups/v1/latest.json"
+          - !Ref AWS::NoValue
         - DynamoDBCrudPolicy:
             TableName: !Ref AppTable
         - Statement:
