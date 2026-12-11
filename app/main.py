@@ -4,7 +4,7 @@ import config
 from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
-from app.routes import schedule, brief, llm, notifications, preferences, status, tts
+from app.routes import schedule, brief, llm, notifications, preferences, skillforge_backup, status, tts
 
 app = FastAPI(title="Personal AI Assistant")
 app.mount("/static", StaticFiles(directory="app/static"), name="static")
@@ -54,6 +54,7 @@ app.include_router(tts.router, prefix="/tts", tags=["Text to Speech"])
 app.include_router(notifications.router, prefix="/notifications", tags=["Notifications"])
 app.include_router(preferences.router, prefix="/preferences", tags=["Preferences"])
 app.include_router(status.router, prefix="/status", tags=["Status"])
+app.include_router(skillforge_backup.router, prefix="/skillforge")
 
 
 @app.get("/")
